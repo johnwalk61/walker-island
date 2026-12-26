@@ -5,6 +5,8 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.res.Configuration
 import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.VibratorManager
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -51,7 +53,9 @@ class IslandCoordinator(context: Context) {
         AlarmPlugin(settings),
         timerPlugin,
         SoundModePlugin(settings),
-        progressPlugin
+        progressPlugin,
+        NavigationPlugin(settings) { notificationListener },
+        DeviceStatePlugin(settings)
     )
 
     fun start() {
@@ -71,13 +75,31 @@ class IslandCoordinator(context: Context) {
         // Status-bar icon hiding follows the stage: hide while Expanded
         // (when the toggle is on), restore on any other stage.
         scope.launch {
+            var prevStage = IslandStage.Hidden
             controller.stage.collect { stage ->
+                if (stage == IslandStage.Expanded && prevStage != IslandStage.Expanded) {
+                    buzz(12)
+                } else if (prevStage == IslandStage.Expanded && stage != IslandStage.Expanded) {
+                    buzz(6)
+                }
+                prevStage = stage
                 if (settings.hideStatusIcons && stage == IslandStage.Expanded) {
                     StatusBarHider.hide()
                 } else {
                     StatusBarHider.show()
                 }
             }
+        }
+    }
+
+    /** Subtle haptic ticks for stage changes (Essentials-style), when enabled. */
+    private fun buzz(ms: Long) {
+        if (!settings.hapticsEnabled) return
+        runCatching {
+            val vm = appContext.getSystemService(VibratorManager::class.java)
+            vm?.defaultVibrator?.vibrate(
+                VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE)
+            )
         }
     }
 

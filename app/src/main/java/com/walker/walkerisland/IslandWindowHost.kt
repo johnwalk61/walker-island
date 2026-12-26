@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
 import android.os.Build
+import android.os.VibrationEffect
+import android.os.VibratorManager
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
@@ -622,6 +624,7 @@ class IslandWindowHost(
         val next = capsuleQueue.removeFirstOrNull() ?: return
         capsuleState.value = next
         capsuleView?.visibility = View.VISIBLE
+        buzz(8)
         applyCapsuleLayout()
         restartCapsuleTimer()
     }
@@ -666,6 +669,16 @@ class IslandWindowHost(
     private companion object {
         const val CAPSULE_DURATION_MS = 4_500L
         const val MAX_QUEUED_CAPSULES = 5
+    }
+
+    private fun buzz(ms: Long) {
+        if (!settings.hapticsEnabled) return
+        runCatching {
+            val vm = context.getSystemService(VibratorManager::class.java)
+            vm?.defaultVibrator?.vibrate(
+                VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE)
+            )
+        }
     }
 
     /** Compact taps hit the tapped cell's item directly (tap 🗓 to open

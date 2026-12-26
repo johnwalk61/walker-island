@@ -76,9 +76,9 @@ fun IslandItem.compactCategory(): String = when {
 /** Built-in compact order (most important first), mirroring the
  *  IslandPriority constants; the setup screen lets users re-order. */
 val DEFAULT_COMPACT_ORDER = listOf(
-    "time", "battery", "house", "notifications", "weather",
+    "time", "battery", "house", "notifications", "weather", "navigation",
     "media", "connectivity", "hotspot", "torch", "calendar", "alarm",
-    "timer", "soundmode", "progress"
+    "timer", "soundmode", "progress", "devicestate"
 )
 
 /** The single-line peek layout: icon, start text, camera gap, end text. */
@@ -356,6 +356,15 @@ class IslandSettings(context: Context) {
     var showProgress: Boolean
         get() = prefs.getBoolean("show_progress", true)
         set(v) = prefs.edit().putBoolean("show_progress", v).apply()
+    var showNavigation: Boolean
+        get() = prefs.getBoolean("show_navigation", true)
+        set(v) = prefs.edit().putBoolean("show_navigation", v).apply()
+    var showDeviceState: Boolean
+        get() = prefs.getBoolean("show_device_state", true)
+        set(v) = prefs.edit().putBoolean("show_device_state", v).apply()
+    var hapticsEnabled: Boolean
+        get() = prefs.getBoolean("haptics_enabled", true)
+        set(v) = prefs.edit().putBoolean("haptics_enabled", v).apply()
     /** User-ordered compact categories, most important first; null =
      *  built-in order (DEFAULT_COMPACT_ORDER). When space is tight,
      *  lower items drop out of compact first. */

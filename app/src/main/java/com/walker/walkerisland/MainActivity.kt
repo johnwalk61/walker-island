@@ -140,6 +140,9 @@ private fun IslandSetupScreen() {
     var showTimer by remember { mutableStateOf(settings.showTimer) }
     var showSoundMode by remember { mutableStateOf(settings.showSoundMode) }
     var showProgress by remember { mutableStateOf(settings.showProgress) }
+    var showNavigation by remember { mutableStateOf(settings.showNavigation) }
+    var showDeviceState by remember { mutableStateOf(settings.showDeviceState) }
+    var hapticsEnabled by remember { mutableStateOf(settings.hapticsEnabled) }
     val scope = rememberCoroutineScope()
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateStatus by remember { mutableStateOf("") }
@@ -429,6 +432,15 @@ private fun IslandSetupScreen() {
             ToggleRow("📥 Download progress", showProgress) {
                 showProgress = it; settings.showProgress = it; IslandServices.coordinator?.refreshAll()
             }
+            ToggleRow("🧭 Navigation", showNavigation) {
+                showNavigation = it; settings.showNavigation = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("✈️ Airplane / saver state", showDeviceState) {
+                showDeviceState = it; settings.showDeviceState = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("📳 Haptic feedback", hapticsEnabled) {
+                hapticsEnabled = it; settings.hapticsEnabled = it
+            }
             ToggleRow("Hide island inside Walker Island app", hideInOwnApp) {
                 hideInOwnApp = it; settings.hideInOwnApp = it; IslandServices.coordinator?.refreshAll()
             }
@@ -655,6 +667,8 @@ private fun compactCategoryLabel(cat: String): String = when (cat) {
     "timer" -> "⏱ Timer"
     "soundmode" -> "🔕 Sound mode"
     "progress" -> "📥 Progress"
+    "navigation" -> "🧭 Navigation"
+    "devicestate" -> "✈️ Device state"
     else -> cat
 }
 
