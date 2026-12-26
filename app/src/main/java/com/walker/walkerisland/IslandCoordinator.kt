@@ -37,6 +37,8 @@ class IslandCoordinator(context: Context) {
 
     private val notificationsPlugin = NotificationsPlugin(settings) { notificationListener }
     private val mediaPlugin = MediaPlugin(settings) { notificationListener }
+    private val timerPlugin = TimerPlugin(settings) { notificationListener }
+    private val progressPlugin = ProgressPlugin(settings) { notificationListener }
     private val plugins: List<IslandPlugin> = listOf(
         TimeBatteryPlugin(settings),
         notificationsPlugin,
@@ -46,7 +48,10 @@ class IslandCoordinator(context: Context) {
         WeatherPlugin(settings),
         HousePlugin(settings),
         CalendarIslandPlugin(settings),
-        AlarmPlugin(settings)
+        AlarmPlugin(settings),
+        timerPlugin,
+        SoundModePlugin(settings),
+        progressPlugin
     )
 
     fun start() {
@@ -123,10 +128,12 @@ class IslandCoordinator(context: Context) {
 
     fun onNotificationPosted(sbn: StatusBarNotification, rankingImportance: Int?) {
         notificationsPlugin.onPosted(sbn, rankingImportance)
+        timerPlugin.onPosted(sbn)
     }
 
     fun onNotificationRemoved(key: String) {
         notificationsPlugin.onRemoved(key)
+        timerPlugin.onRemoved(key)
     }
 
     /** Transient lower-capsule display for fresh notifications (see

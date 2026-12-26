@@ -21,6 +21,7 @@ object IslandPriority {
     const val PINNED_TIME = 0
     const val PINNED_BATTERY = 1
     const val CALENDAR_OVERRIDE = 2
+    const val TIMER_OVERRIDE = 2
     const val CALL = 3
     const val NOTIFICATION = 4
     const val WEATHER = 5
@@ -76,7 +77,8 @@ fun IslandItem.compactCategory(): String = when {
  *  IslandPriority constants; the setup screen lets users re-order. */
 val DEFAULT_COMPACT_ORDER = listOf(
     "time", "battery", "house", "notifications", "weather",
-    "media", "connectivity", "hotspot", "torch", "calendar", "alarm"
+    "media", "connectivity", "hotspot", "torch", "calendar", "alarm",
+    "timer", "soundmode", "progress"
 )
 
 /** The single-line peek layout: icon, start text, camera gap, end text. */
@@ -345,6 +347,15 @@ class IslandSettings(context: Context) {
     var showAlarm: Boolean
         get() = prefs.getBoolean("show_alarm", true)
         set(v) = prefs.edit().putBoolean("show_alarm", v).apply()
+    var showTimer: Boolean
+        get() = prefs.getBoolean("show_timer", true)
+        set(v) = prefs.edit().putBoolean("show_timer", v).apply()
+    var showSoundMode: Boolean
+        get() = prefs.getBoolean("show_sound_mode", true)
+        set(v) = prefs.edit().putBoolean("show_sound_mode", v).apply()
+    var showProgress: Boolean
+        get() = prefs.getBoolean("show_progress", true)
+        set(v) = prefs.edit().putBoolean("show_progress", v).apply()
     /** User-ordered compact categories, most important first; null =
      *  built-in order (DEFAULT_COMPACT_ORDER). When space is tight,
      *  lower items drop out of compact first. */

@@ -22,8 +22,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -38,7 +41,9 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +58,11 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -127,6 +137,63 @@ private fun IslandSetupScreen() {
     }
     var showCalendar by remember { mutableStateOf(settings.showCalendar) }
     var showAlarm by remember { mutableStateOf(settings.showAlarm) }
+    var showTimer by remember { mutableStateOf(settings.showTimer) }
+    var showSoundMode by remember { mutableStateOf(settings.showSoundMode) }
+    var showProgress by remember { mutableStateOf(settings.showProgress) }
+    val scope = rememberCoroutineScope()
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateStatus by remember { mutableStateOf("") }
+    var availableUpdate by remember { mutableStateOf<AppUpdate?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var backupMessage by remember { mutableStateOf("") }
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use {
+                            it.write(exportPrefsJson(context).toByteArray())
+                        } ?: error("Could not open output stream")
+                    }.isSuccess
+                }
+                backupMessage = if (ok) "Backup saved." else "Backup failed."
+            }
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val message = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val text = context.contentResolver.openInputStream(uri)
+                            ?.bufferedReader()?.readText() ?: error("Empty file")
+                        importPrefsJson(context, text)
+                    }.fold(
+                        onSuccess = { it },
+                        onFailure = { "Import failed: ${it.message ?: it.javaClass.simpleName}" }
+                    )
+                }
+                backupMessage = message
+                if (message.startsWith("Imported")) {
+                    IslandServices.coordinator?.refreshAll()
+                    IslandServices.coordinator?.refreshSpec()
+                    IslandServices.coordinator?.applyHeadsUpSuppression()
+                    (context as? ComponentActivity)?.recreate()
+                }
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        val found = UpdateChecker.check(context, "walker-island")
+        if (found != null) {
+            availableUpdate = found
+            updateStatus = "Update available: v${found.versionName}"
+        }
+    }
     var compactOrder by remember { mutableStateOf(settings.compactOrder ?: DEFAULT_COMPACT_ORDER) }
     var calendarGranted by remember {
         mutableStateOf(
@@ -188,7 +255,7 @@ private fun IslandSetupScreen() {
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Text("Setup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            SettingsSection("Permissions") {
             PermRow(
                 title = "Display over other apps",
                 subtitle = if (status.overlay) "Granted ✓" else "Required for the island overlay",
@@ -324,13 +391,57 @@ private fun IslandSetupScreen() {
                 }
             )
 
-            Text("What to show", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+            SettingsSection("What to show") {
             ToggleRow("🕐 Time next to the camera", showTime) {
                 showTime = it; settings.showTime = it; IslandServices.coordinator?.refreshAll()
             }
             ToggleRow("🔋 Battery", showBattery) {
                 showBattery = it; settings.showBattery = it; IslandServices.coordinator?.refreshAll()
             }
+            ToggleRow("🎵 Now playing media", showMedia) {
+                showMedia = it; settings.showMedia = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("📶 Connectivity & hotspot", showConnectivity) {
+                showConnectivity = it; settings.showConnectivity = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("🔦 Flashlight indicator", showTorch) {
+                showTorch = it; settings.showTorch = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow(
+                "🌡️ Weather from Walker Climate" + if (status.climateFound) "" else " (Climate not installed)",
+                showWeather
+            ) {
+                showWeather = it; settings.showWeather = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("🗓 Next calendar event", showCalendar) {
+                showCalendar = it; settings.showCalendar = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("⏰ Next alarm", showAlarm) {
+                showAlarm = it; settings.showAlarm = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("⏱ Timer / stopwatch", showTimer) {
+                showTimer = it; settings.showTimer = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("🔕 Silent / vibrate / DND", showSoundMode) {
+                showSoundMode = it; settings.showSoundMode = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("📥 Download progress", showProgress) {
+                showProgress = it; settings.showProgress = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("Hide island inside Walker Island app", hideInOwnApp) {
+                hideInOwnApp = it; settings.hideInOwnApp = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow(
+                "Hide status-bar icons while expanded" +
+                    if (status.shizukuGranted) "" else " (needs Shizuku permission)",
+                hideIcons
+            ) {
+                hideIcons = it; settings.hideStatusIcons = it
+                IslandServices.coordinator?.onHideIconsSettingChanged()
+            }
+            }
+            SettingsSection("Notifications") {
             ToggleRow("🔔 Notifications", showNotifications) {
                 showNotifications = it; settings.showNotifications = it; IslandServices.coordinator?.refreshAll()
             }
@@ -366,32 +477,8 @@ private fun IslandSetupScreen() {
                     }
                 }
             }
-            ToggleRow("🎵 Now playing media", showMedia) {
-                showMedia = it; settings.showMedia = it; IslandServices.coordinator?.refreshAll()
             }
-            ToggleRow("📶 Connectivity & hotspot", showConnectivity) {
-                showConnectivity = it; settings.showConnectivity = it; IslandServices.coordinator?.refreshAll()
-            }
-            ToggleRow("🔦 Flashlight indicator", showTorch) {
-                showTorch = it; settings.showTorch = it; IslandServices.coordinator?.refreshAll()
-            }
-            ToggleRow(
-                "🌡️ Weather from Walker Climate" + if (status.climateFound) "" else " (Climate not installed)",
-                showWeather
-            ) {
-                showWeather = it; settings.showWeather = it; IslandServices.coordinator?.refreshAll()
-            }
-            ToggleRow("🗓 Next calendar event", showCalendar) {
-                showCalendar = it; settings.showCalendar = it; IslandServices.coordinator?.refreshAll()
-            }
-            ToggleRow("⏰ Next alarm", showAlarm) {
-                showAlarm = it; settings.showAlarm = it; IslandServices.coordinator?.refreshAll()
-            }
-            Text(
-                "Compact order (when space is tight)",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
+            SettingsSection("Compact order") {
             Text(
                 "Items higher up win a compact slot first; clock and battery always hug the camera.",
                 style = MaterialTheme.typography.bodySmall,
@@ -431,19 +518,9 @@ private fun IslandSetupScreen() {
                 compactOrder = DEFAULT_COMPACT_ORDER; settings.compactOrder = null
                 IslandServices.coordinator?.refreshSpec()
             }) { Text("Reset order") }
-            ToggleRow("Hide island inside Walker Island app", hideInOwnApp) {
-                hideInOwnApp = it; settings.hideInOwnApp = it; IslandServices.coordinator?.refreshAll()
-            }
-            ToggleRow(
-                "Hide status-bar icons while expanded" +
-                    if (status.shizukuGranted) "" else " (needs Shizuku permission)",
-                hideIcons
-            ) {
-                hideIcons = it; settings.hideStatusIcons = it
-                IslandServices.coordinator?.onHideIconsSettingChanged()
-            }
 
-            Text("Camera position", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+            SettingsSection("Pill & camera") {
             Text(
                 "Nudge the pill if it doesn't centre on your camera. Changes apply immediately.",
                 style = MaterialTheme.typography.bodySmall,
@@ -465,7 +542,8 @@ private fun IslandSetupScreen() {
                 offsetY = v; settings.camOffsetYDp = v; IslandServices.coordinator?.refreshSpec()
             }
 
-            Text("Test", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+            SettingsSection("Test", initiallyExpanded = false) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(onClick = { IslandServices.coordinator?.testPeek() }) {
                     Text("Peek test island")
@@ -480,6 +558,61 @@ private fun IslandSetupScreen() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            }
+            SettingsSection("Updates & backup") {
+            Text(
+                "Installed v${UpdateChecker.installedVersion(context)}" +
+                    if (updateStatus.isNotBlank()) " — $updateStatus" else "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    enabled = !checkingUpdate,
+                    onClick = {
+                        checkingUpdate = true
+                        scope.launch {
+                            when (val outcome = UpdateChecker.checkVerbose(context, "walker-island")) {
+                                is UpdateChecker.UpdateCheckOutcome.Found -> {
+                                    availableUpdate = outcome.update
+                                    showUpdateDialog = true
+                                    updateStatus = "Update available: v${outcome.update.versionName}"
+                                }
+                                is UpdateChecker.UpdateCheckOutcome.UpToDate ->
+                                    updateStatus = "You're up to date (latest v${outcome.latestTag})"
+                                is UpdateChecker.UpdateCheckOutcome.Failed ->
+                                    updateStatus = outcome.message
+                            }
+                            checkingUpdate = false
+                        }
+                    }
+                ) { Text(if (checkingUpdate) "Checking…" else "Check for updates") }
+                if (availableUpdate != null) {
+                    OutlinedButton(onClick = { showUpdateDialog = true }) { Text("View update") }
+                }
+            }
+
+            Text("Backup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(onClick = { exportLauncher.launch("walker-island-backup.json") }) {
+                    Text("Export settings")
+                }
+                OutlinedButton(onClick = { importLauncher.launch(arrayOf("application/json")) }) {
+                    Text("Restore settings")
+                }
+            }
+            if (backupMessage.isNotBlank()) {
+                Text(
+                    backupMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (availableUpdate != null && showUpdateDialog) {
+                UpdateAvailableDialog(availableUpdate!!) { showUpdateDialog = false }
+            }
+            }
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -519,7 +652,40 @@ private fun compactCategoryLabel(cat: String): String = when (cat) {
     "torch" -> "🔦 Flashlight"
     "calendar" -> "🗓 Calendar"
     "alarm" -> "⏰ Alarm"
+    "timer" -> "⏱ Timer"
+    "soundmode" -> "🔕 Sound mode"
+    "progress" -> "📥 Progress"
     else -> cat
+}
+
+/** Collapsible settings section: tap the header to expand/collapse. */
+@Composable
+private fun SettingsSection(
+    title: String,
+    initiallyExpanded: Boolean = true,
+    content: @Composable () -> Unit
+) {
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                if (expanded) "▾" else "▸",
+                style = MaterialTheme.typography.bodyLarge
+            )
+        }
+        if (expanded) content()
+    }
 }
 
 @Composable
@@ -551,6 +717,107 @@ private fun OffsetRow(
         Text("$value$suffix", style = MaterialTheme.typography.bodyMedium)
         TextButton(onClick = { onChange((value + 5).coerceIn(min, max)) }) { Text("+5") }
     }
+}
+
+@Composable
+private fun UpdateAvailableDialog(update: AppUpdate, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val dialogScope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var downloadError by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Update available: v${update.versionName}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (update.notes.isNotBlank()) {
+                    Text(update.notes.take(900), style = MaterialTheme.typography.bodySmall)
+                }
+                if (busy) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("Downloading…", style = MaterialTheme.typography.bodySmall)
+                }
+                downloadError?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !busy,
+                onClick = {
+                    busy = true
+                    downloadError = null
+                    dialogScope.launch {
+                        try {
+                            val file = UpdateChecker.download(context, update)
+                            val opened = UpdateChecker.openInstaller(context, file)
+                            if (!opened) {
+                                downloadError =
+                                    "Allow installs from this app in system settings, then tap Download & install again."
+                                busy = false
+                            } else {
+                                onDismiss()
+                            }
+                        } catch (e: Exception) {
+                            downloadError = "Download failed: ${e.message}"
+                            busy = false
+                        }
+                    }
+                }
+            ) { Text(if (busy) "Downloading…" else "Download & install") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Later") } }
+    )
+}
+
+private fun exportPrefsJson(context: Context): String {
+    val prefs = context.getSharedPreferences("walker_island_prefs", Context.MODE_PRIVATE)
+    val settingsObj = JSONObject()
+    for ((key, value) in prefs.all) {
+        when (value) {
+            is Boolean -> settingsObj.put(key, value)
+            is Int -> settingsObj.put(key, value)
+            is Long -> settingsObj.put(key, value)
+            is Float -> settingsObj.put(key, value.toDouble())
+            is String -> settingsObj.put(key, value)
+            is Set<*> -> settingsObj.put(key, JSONArray(value.toList()))
+            else -> Unit
+        }
+    }
+    val root = JSONObject()
+    root.put("app", "walker-island")
+    root.put("backupVersion", 1)
+    root.put("exportedAt", System.currentTimeMillis())
+    root.put("versionName", UpdateChecker.installedVersion(context))
+    root.put("settings", settingsObj)
+    return root.toString(2)
+}
+
+private fun importPrefsJson(context: Context, text: String): String {
+    val root = JSONObject(text)
+    val obj = root.optJSONObject("settings")
+        ?: error("Not a Walker Island backup (missing settings)")
+    val prefs = context.getSharedPreferences("walker_island_prefs", Context.MODE_PRIVATE)
+    val editor = prefs.edit()
+    editor.clear()
+    var count = 0
+    for (key in obj.keys()) {
+        when (val v = obj.get(key)) {
+            is Boolean -> editor.putBoolean(key, v)
+            is Int -> editor.putInt(key, v)
+            is Long -> editor.putLong(key, v)
+            is Double -> editor.putFloat(key, v.toFloat())
+            is String -> editor.putString(key, v)
+            is JSONArray -> editor.putStringSet(
+                key, (0 until v.length()).map { v.optString(it) }.toSet()
+            )
+            else -> continue
+        }
+        count++
+    }
+    editor.apply()
+    return "Imported $count settings."
 }
 
 private fun sendTestNotification(context: Context) {
