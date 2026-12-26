@@ -700,6 +700,17 @@ class IslandWindowHost(
                 return
             }
         }
+        // Taps centred on the camera hole itself always mean the old
+        // top-item pop-up, regardless of estimated segment drift.
+        run {
+            val s0 = spec.value
+            val relCentreDp = (s0.camCenterXPx - (touchParams?.x ?: 0)) / s0.density.toFloat()
+            val dx = xPx / s0.density - relCentreDp
+            if (dx > -20f && dx < 20f) {
+                controller.expandFocusedOrTop()
+                return
+            }
+        }
         val s = spec.value
         val selected = compactSelection(
             controller.items.value.values, s.compactWidthDp, settings.compactOrder, fontScale, s.camWidthDp
