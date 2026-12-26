@@ -69,7 +69,8 @@ class MainActivity : ComponentActivity() {
 }
 
 private data class PermStatus(val overlay: Boolean, val accessibility: Boolean, val notifListener: Boolean,
-                              val batteryOk: Boolean, val climateFound: Boolean, val infoFound: Boolean)
+                              val batteryOk: Boolean, val climateFound: Boolean, val infoFound: Boolean,
+                              val shizukuInstalled: Boolean, val shizukuRunning: Boolean, val shizukuGranted: Boolean)
 
 private fun readStatus(context: Context): PermStatus {
     val overlay = Settings.canDrawOverlays(context)
@@ -95,7 +96,10 @@ private fun readStatus(context: Context): PermStatus {
         notifListener = notifListener,
         batteryOk = batteryOk,
         climateFound = installed("com.walker.walkerclimate"),
-        infoFound = installed("com.walker.walkerinfo")
+        infoFound = installed("com.walker.walkerinfo"),
+        shizukuInstalled = StatusBarHider.isInstalled(context),
+        shizukuRunning = StatusBarHider.isRunning(),
+        shizukuGranted = StatusBarHider.hasPermission()
     )
 }
 
@@ -112,6 +116,7 @@ private fun IslandSetupScreen() {
     var showTorch by remember { mutableStateOf(settings.showTorch) }
     var showWeather by remember { mutableStateOf(settings.showWeather) }
     var hideInOwnApp by remember { mutableStateOf(settings.hideInOwnApp) }
+    var hideIcons by remember { mutableStateOf(settings.hideStatusIcons) }
     var offsetX by remember { mutableIntStateOf(settings.camOffsetXDp) }
     var offsetY by remember { mutableIntStateOf(settings.camOffsetYDp) }
 
@@ -185,6 +190,38 @@ private fun IslandSetupScreen() {
                 }
             )
 
+            PermRow(
+                title = "Shizuku (status-bar hiding)",
+                subtitle = when {
+                    status.shizukuGranted -> "Granted ✓ — icons hide while the island is expanded"
+                    !status.shizukuInstalled -> "Install Shizuku to hide status-bar icons while expanded (optional)"
+                    !status.shizukuRunning -> "Installed but not running — open Shizuku and start it (wireless debugging)"
+                    else -> "Running — grant Walker Island access"
+                },
+                granted = status.shizukuGranted,
+                buttonText = when {
+                    !status.shizukuInstalled -> "Install"
+                    !status.shizukuRunning -> "Open Shizuku"
+                    else -> "Grant"
+                },
+                onClick = {
+                    when {
+                        !status.shizukuInstalled -> openIntent(
+                            Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("market://details?id=moe.shizuku.privileged.api")
+                            )
+                        )
+                        !status.shizukuRunning -> {
+                            val launch = context.packageManager
+                                .getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                            if (launch != null) openIntent(launch)
+                        }
+                        else -> runCatching { rikka.shizuku.Shizuku.requestPermission(0) }
+                    }
+                }
+            )
+
             Text("What to show", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             ToggleRow("🕐 Time next to the camera", showTime) {
                 showTime = it; settings.showTime = it; IslandServices.coordinator?.refreshAll()
@@ -209,6 +246,14 @@ private fun IslandSetupScreen() {
             }
             ToggleRow("Hide island inside Walker Island app", hideInOwnApp) {
                 hideInOwnApp = it; settings.hideInOwnApp = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow(
+                "Hide status-bar icons while expanded" +
+                    if (status.shizukuGranted) "" else " (needs Shizuku permission)",
+                hideIcons
+            ) {
+                hideIcons = it; settings.hideStatusIcons = it
+                IslandServices.coordinator?.onHideIconsSettingChanged()
             }
 
             Text("Camera position", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -245,7 +290,7 @@ private fun IslandSetupScreen() {
 }
 
 @Composable
-private fun PermRow(title: String, subtitle: String, granted: Boolean, onClick: () -> Unit) {
+private fun PermRow(title: String, subtitle: String, granted: Boolean, buttonText: String = "Open", onClick: () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Row(
             Modifier.padding(14.dp),
@@ -257,7 +302,7 @@ private fun PermRow(title: String, subtitle: String, granted: Boolean, onClick: 
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (!granted) {
-                Button(onClick = onClick) { Text("Open") }
+                Button(onClick = onClick) { Text(buttonText) }
             } else {
                 Text("✓", style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.primary)

@@ -51,9 +51,29 @@ class IslandCoordinator(context: Context) {
             runCatching { plugin.onStart(pctx) }
         }
         updateSuppression()
+        // Status-bar icon hiding follows the stage: hide while Expanded
+        // (when the toggle is on), restore on any other stage.
+        scope.launch {
+            controller.stage.collect { stage ->
+                if (settings.hideStatusIcons && stage == IslandStage.Expanded) {
+                    StatusBarHider.hide()
+                } else {
+                    StatusBarHider.show()
+                }
+            }
+        }
+    }
+
+    fun onHideIconsSettingChanged() {
+        if (settings.hideStatusIcons && controller.stage.value == IslandStage.Expanded) {
+            StatusBarHider.hide()
+        } else {
+            StatusBarHider.show()
+        }
     }
 
     fun stop() {
+        StatusBarHider.show()
         if (!started) return
         started = false
         for (plugin in plugins) runCatching { plugin.onStop() }

@@ -236,6 +236,9 @@ class IslandSettings(context: Context) {
     var hideInOwnApp: Boolean
         get() = prefs.getBoolean("hide_in_own_app", true)
         set(v) = prefs.edit().putBoolean("hide_in_own_app", v).apply()
+    var hideStatusIcons: Boolean
+        get() = prefs.getBoolean("hide_status_icons", false)
+        set(v) = prefs.edit().putBoolean("hide_status_icons", v).apply()
     var camOffsetXDp: Int
         get() = prefs.getInt("cam_offset_x", 0)
         set(v) = prefs.edit().putInt("cam_offset_x", v).apply()
