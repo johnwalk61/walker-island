@@ -60,10 +60,20 @@ object StatusBarHider {
             if (appliedMask == 0) return
             appliedMask = 0
             // Clearing with our own token removes only our masks, leaving
-            // any other app's (e.g. Essentials') untouched.
-            val binderOk = applyMask(0)
+            // any other app's (e.g. Essentials') untouched. Retry once in
+            // case the first binder call raced a Shizuku reconnect.
+            var binderOk = applyMask(0)
+            if (!binderOk) binderOk = applyMask(0)
             Log.d(TAG, "status bar icons restored (binder=$binderOk)")
         }
+    }
+
+    /** Clears any masks a previous process instance may have left applied
+     *  (our in-memory appliedMask resets on process death but SystemUI
+     *  state can lag). Called at coordinator start. */
+    fun forceClear() {
+        synchronized(lock) { appliedMask = HIDE_MASK }
+        show()
     }
 
     private fun applyMask(mask: Int): Boolean {

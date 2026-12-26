@@ -117,6 +117,7 @@ private fun IslandSetupScreen() {
     var showWeather by remember { mutableStateOf(settings.showWeather) }
     var hideInOwnApp by remember { mutableStateOf(settings.hideInOwnApp) }
     var hideIcons by remember { mutableStateOf(settings.hideStatusIcons) }
+    var pillHeight by remember { mutableIntStateOf(settings.compactHeightDp) }
     var offsetX by remember { mutableIntStateOf(settings.camOffsetXDp) }
     var offsetY by remember { mutableIntStateOf(settings.camOffsetYDp) }
 
@@ -262,6 +263,9 @@ private fun IslandSetupScreen() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            OffsetRow("Pill height (0 = auto)", pillHeight, 0, 80) { v ->
+                pillHeight = v; settings.compactHeightDp = v; IslandServices.coordinator?.refreshSpec()
+            }
             OffsetRow("Horizontal", offsetX, -60, 60) { v ->
                 offsetX = v; settings.camOffsetXDp = v; IslandServices.coordinator?.refreshSpec()
             }

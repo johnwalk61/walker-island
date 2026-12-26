@@ -104,9 +104,10 @@ class TimeBatteryPlugin(private val settings: IslandSettings) : IslandPlugin {
                 key = "time",
                 priority = IslandPriority.PINNED_TIME,
                 pinned = true,
+                // One combined cell: pinned items must leave compact slots
+                // for dynamic content (weather/notifications/media).
                 compact = listOf(
-                    CompactCell("time.icon", iconText = "🕐"),
-                    CompactCell("time.text", text = clockText())
+                    CompactCell("time.cell", iconText = "🕐", text = clockText())
                 ),
                 line = LineContent(iconText = "🕐", start = clockText(), end = dateText()),
                 onOpen = null
@@ -133,8 +134,7 @@ class TimeBatteryPlugin(private val settings: IslandSettings) : IslandPlugin {
                 priority = IslandPriority.PINNED_BATTERY,
                 pinned = true,
                 compact = listOf(
-                    CompactCell("battery.icon", iconText = icon),
-                    CompactCell("battery.text", text = "$pct%")
+                    CompactCell("battery.cell", iconText = icon, text = "$pct%")
                 ),
                 line = LineContent(iconText = icon, start = "Battery", end = "$pct%" + if (charging) " · charging" else "")
             )
@@ -291,8 +291,7 @@ class WeatherPlugin(private val settings: IslandSettings) : IslandPlugin {
                 key = "weather",
                 priority = IslandPriority.WEATHER,
                 compact = listOf(
-                    CompactCell("weather.icon", iconText = emoji),
-                    CompactCell("weather.temp", text = tempText)
+                    CompactCell("weather.cell", iconText = emoji, text = tempText)
                 ),
                 line = LineContent(
                     iconText = emoji,
@@ -376,29 +375,61 @@ class HousePlugin(private val settings: IslandSettings) : IslandPlugin {
         JSONObject(text).takeIf { it.length() > 0 }
     }.getOrNull()
 
+    /** Mirrors Walker Info's houseStatusLabel severities (0 ok, 1 warning,
+     *  2 danger, 3 info): only severities 1-2 count as attention. This
+     *  avoids false positives like "Smoke Alarm Connected: on" (healthy)
+     *  or "Door locked: on" (= locked, secure). */
     private fun attentionLabel(group: String, name: String, item: JSONObject): String? {
         val state = item.optString("state")
-        val st = state.lowercase()
-        val extra = item.optString("extra_info")
-        val g = group.lowercase()
-        val isAttention = when {
-            g.contains("smoke") -> st in setOf("on", "detected", "smoke", "fire", "alarm", "true")
-            g.contains("door") -> st in setOf("on", "open", "unlocked", "true")
-            g.contains("water") -> st in setOf("on", "detected", "wet", "true")
-            g.contains("batter") -> {
-                val pct = state.toDoubleOrNull()
-                (pct != null && pct < 20.0) || extra.contains("low", ignoreCase = true)
+        val entity = item.optString("entity_id")
+        if (state.isBlank() || state == "unknown" || state == "unavailable") return null
+        fun batteryLabel(): Pair<String, Int> {
+            val level = state.toDoubleOrNull() ?: return state to 3
+            val text = if (level % 1.0 == 0.0) level.toInt().toString()
+                       else String.format(Locale.ROOT, "%.1f", level)
+            return when {
+                level < 20 -> "Low · $text%" to 2
+                level < 35 -> "$text% · getting low" to 1
+                else -> "$text%" to 0
             }
-            else -> false
         }
-        if (!isAttention) return null
-        val prettyState = when (st) {
-            "on" -> if (g.contains("door")) "open" else "alert"
-            "unlocked" -> "unlocked"
-            "detected" -> "detected"
-            else -> state
+        val (label, severity) = when (group) {
+            "Smoke & CO (X-Sense)" -> when {
+                entity.contains("alarm_status") ->
+                    if (state == "on") "Alarm detected!" to 2 else "No alarm" to 0
+                entity.contains("connected") ->
+                    if (state == "on") "Connected" to 0 else "Disconnected" to 1
+                entity.contains("mute") || entity.contains("silenced") ->
+                    if (state == "on") "Silenced / muted" to 1 else "Not muted" to 0
+                entity.contains("life_end") ->
+                    if (state == "on") "End-of-life warning" to 2 else "OK" to 0
+                entity.endsWith("battery") -> batteryLabel()
+                else -> state to 0
+            }
+            "Doors & locks" -> when {
+                entity.startsWith("lock.") -> when (state.lowercase()) {
+                    "locked" -> "Locked" to 0
+                    "unlocked" -> "Unlocked" to 3
+                    "jammed" -> "Jammed!" to 2
+                    else -> state to 3
+                }
+                entity.contains("door_lock_status") ->
+                    if (state == "on") "Locked" to 0 else "Unlocked" to 3
+                entity.startsWith("binary_sensor.") ->
+                    if (state == "on") "Open" to 1 else "Closed" to 0
+                else -> state to if (state.contains("open", ignoreCase = true)) 1 else 0
+            }
+            "Water & leaks" ->
+                if (state == "on") "Water detected!" to 2 else "Dry" to 0
+            "Batteries" -> when {
+                entity.endsWith("battery_low") ->
+                    if (state == "on") "Low battery" to 2 else "OK" to 0
+                else -> batteryLabel()
+            }
+            else -> state to 3
         }
-        return "$name: $prettyState"
+        if (severity != 1 && severity != 2) return null
+        return "$name: ${label.lowercase(Locale.ROOT)}"
     }
 
     private fun publishHouse() {

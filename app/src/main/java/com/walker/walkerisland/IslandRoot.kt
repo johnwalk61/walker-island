@@ -39,12 +39,14 @@ import kotlinx.coroutines.flow.StateFlow
 fun IslandRoot(
     controller: IslandController,
     spec: StateFlow<IslandSpec>,
+    compactHeightDp: StateFlow<Int>,
     onOpenItem: (IslandItem) -> Unit
 ) {
     val stage by controller.stage.collectAsState()
     val items by controller.items.collectAsState()
     val focusedKey by controller.focusedKey.collectAsState()
     val islandSpec by spec.collectAsState()
+    val customHeightDp by compactHeightDp.collectAsState()
 
     val focused = focusedKey?.let { items[it] }
         ?: items.values.minByOrNull { it.priority }
@@ -53,7 +55,8 @@ fun IslandRoot(
         animationSpec = spring(dampingRatio = 0.82f, stiffness = 300f),
         label = "island-corner"
     )
-    val compactHeight = maxOf(islandSpec.camHeightDp + 14f, 46f).dp
+    val compactHeight = if (customHeightDp > 0) customHeightDp.dp
+        else maxOf(islandSpec.camHeightDp + 14f, 46f).dp
 
     Box(
         Modifier

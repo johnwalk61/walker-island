@@ -150,13 +150,13 @@ class IslandController(private val scope: CoroutineScope = CoroutineScope(Superv
     }
 
     fun expandFocusedOrTop() {
-        val target = _focusedKey.value?.takeIf { _items.value.containsKey(it) }
-            ?: _items.value.entries.minByOrNull { it.value.priority }?.key
+        // Expand the highest-priority item that actually has an expanded
+        // view — pinned time/battery have none and must not swallow taps.
+        val target = _focusedKey.value?.takeIf { _items.value[it]?.expanded != null }
+            ?: _items.value.entries
+                .filter { it.value.expanded != null }
+                .minByOrNull { it.value.priority }?.key
             ?: return
-        if (_items.value[target]?.expanded == null) {
-            // Nothing to expand: "no" wiggle handled by UI; keep Compact.
-            return
-        }
         expand(target)
     }
 
@@ -239,6 +239,10 @@ class IslandSettings(context: Context) {
     var hideStatusIcons: Boolean
         get() = prefs.getBoolean("hide_status_icons", false)
         set(v) = prefs.edit().putBoolean("hide_status_icons", v).apply()
+    /** Compact pill height in dp; 0 = auto (camera height + padding). */
+    var compactHeightDp: Int
+        get() = prefs.getInt("compact_height_dp", 0)
+        set(v) = prefs.edit().putInt("compact_height_dp", v).apply()
     var camOffsetXDp: Int
         get() = prefs.getInt("cam_offset_x", 0)
         set(v) = prefs.edit().putInt("cam_offset_x", v).apply()

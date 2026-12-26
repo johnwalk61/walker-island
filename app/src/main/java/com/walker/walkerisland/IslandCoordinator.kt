@@ -20,6 +20,11 @@ import kotlinx.coroutines.launch
  *  accessibility service, which is the island's lifecycle anchor. */
 class IslandCoordinator(context: Context) {
     private val appContext = context.applicationContext
+    // Window host context: the AccessibilityService instance itself when
+    // created from onServiceConnected — TYPE_ACCESSIBILITY_OVERLAY windows
+    // must be added from the service's WindowManager session to supply a
+    // valid token (applicationContext gets "token null is not valid").
+    private val hostContext: Context = context
     val settings = IslandSettings(appContext)
     val controller = IslandController()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -43,7 +48,8 @@ class IslandCoordinator(context: Context) {
     fun start() {
         if (started) return
         started = true
-        host = IslandWindowHost(appContext, controller, settings).also { it.start() }
+        StatusBarHider.forceClear()
+        host = IslandWindowHost(hostContext, controller, settings).also { it.start() }
         for (plugin in plugins) {
             val pctx = PluginContext(appContext, scope) { key, item ->
                 controller.upsert("${plugin.id}/$key", item)
@@ -166,7 +172,7 @@ class IslandAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        val c = IslandCoordinator(applicationContext)
+        val c = IslandCoordinator(this)
         coordinator = c
         IslandServices.coordinator = c
         c.start()

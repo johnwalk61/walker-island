@@ -8,6 +8,12 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -45,7 +51,7 @@ data class IslandSpec(
 
 /** Compact-stage selection, shared by host (width) and UI (cells):
  *  pinned items first (next to the camera), then by priority, up to
- *  4 cells total. */
+ *  5 cells total. */
 fun compactSelection(items: Collection<IslandItem>): List<IslandItem> {
     val sorted = items.sortedWith(
         compareBy<IslandItem> { if (it.pinned) 0 else 1 }.thenBy { it.priority }
@@ -54,10 +60,10 @@ fun compactSelection(items: Collection<IslandItem>): List<IslandItem> {
     val out = mutableListOf<IslandItem>()
     for (item in sorted) {
         val itemCells = item.compact.size.coerceAtLeast(1)
-        if (cells + itemCells > 4 && out.isNotEmpty()) continue
+        if (cells + itemCells > 5 && out.isNotEmpty()) continue
         out += item
         cells += itemCells
-        if (cells >= 4) break
+        if (cells >= 5) break
     }
     return out
 }
@@ -83,9 +89,12 @@ class IslandWindowHost(
     private val windowManager = context.getSystemService(WindowManager::class.java)
 
     val spec = MutableStateFlow(computeSpec())
+    val compactHeightDp = MutableStateFlow(settings.compactHeightDp)
 
     private var composeView: ComposeView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
+    private var touchView: ComposeView? = null
+    private var touchParams: WindowManager.LayoutParams? = null
     @Volatile private var showing = false
 
     init {
@@ -148,6 +157,7 @@ class IslandWindowHost(
                     IslandRoot(
                         controller = controller,
                         spec = spec,
+                        compactHeightDp = compactHeightDp,
                         onOpenItem = { item -> openItemTarget(item) }
                     )
                 }
@@ -176,6 +186,67 @@ class IslandWindowHost(
         composeView = view
         runCatching { windowManager.addView(view, params) }
             .onFailure { android.util.Log.w("WalkerIsland", "addView failed: ${it.message}") }
+        // Touch window: an accessibility-overlay window floating above the
+        // status bar, covering exactly the compact/line pill. Taps in the
+        // status-bar strip itself never reach the application-overlay draw
+        // window (SystemUI eats them), so without this the most natural tap
+        // target — the pill's centre, over the camera — would be dead.
+        // Visible only in Compact/Line; hidden when Expanded so the draw
+        // window's own buttons receive touches.
+        val tView = ComposeView(context).apply {
+            setViewTreeLifecycleOwner(this@IslandWindowHost)
+            setViewTreeSavedStateRegistryOwner(this@IslandWindowHost)
+            setViewTreeViewModelStoreOwner(this@IslandWindowHost)
+            setContent {
+                Box(
+                    Modifier.fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTapGestures {
+                                controller.touchActivity()
+                                controller.expandFocusedOrTop()
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            var totalDrag = 0f
+                            detectVerticalDragGestures(
+                                onDragStart = { totalDrag = 0f },
+                                onVerticalDrag = { change, amount ->
+                                    totalDrag += amount
+                                    change.consume()
+                                },
+                                onDragEnd = {
+                                    if (totalDrag > 60f) controller.expandFocusedOrTop()
+                                }
+                            )
+                        }
+                )
+            }
+        }
+        val tParams = WindowManager.LayoutParams(
+            widthPx,
+            compactHeightPx(s),
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= 28) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            x = xForWidth(widthPx, s)
+            y = yForSpec(s)
+        }
+        touchView = tView
+        touchParams = tParams
+        runCatching { windowManager.addView(tView, tParams) }
+            .onFailure { android.util.Log.w("WalkerIsland", "touch window addView failed: ${it.message}") }
+        tView.visibility = when (controller.stage.value) {
+            IslandStage.Compact, IslandStage.Line -> View.VISIBLE
+            else -> View.GONE
+        }
         view.visibility = if (controller.stage.value == IslandStage.Hidden) View.GONE else View.VISIBLE
         showing = true
         lifecycleRegistry.currentState = Lifecycle.State.RESUMED
@@ -191,7 +262,10 @@ class IslandWindowHost(
         if (!showing) return
         showing = false
         composeView?.let { runCatching { windowManager.removeViewImmediate(it) } }
+        touchView?.let { runCatching { windowManager.removeViewImmediate(it) } }
         composeView = null
+        touchView = null
+        touchParams = null
         layoutParams = null
         lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
         scope.cancel()
@@ -199,6 +273,7 @@ class IslandWindowHost(
 
     fun refreshSpec() {
         spec.value = computeSpec()
+        compactHeightDp.value = settings.compactHeightDp
         applyLayout()
     }
 
@@ -216,7 +291,7 @@ class IslandWindowHost(
             IslandStage.Hidden -> s.camWidthDp
             IslandStage.Compact -> {
                 val cells = compactSelection(items).sumOf { it.compact.size.coerceAtLeast(1) }
-                s.camWidthDp + cells * 58f + 24f
+                (s.camWidthDp + cells * 58f + 24f).coerceAtMost(s.screenWidthPx / s.density - 16f)
             }
             IslandStage.Line -> min(360f, s.screenWidthPx / s.density - 24f)
             IslandStage.Expanded -> min(368f, s.screenWidthPx / s.density - 24f)
@@ -236,7 +311,26 @@ class IslandWindowHost(
         params.y = yForSpec(s)
         view.visibility = if (stage == IslandStage.Hidden) View.GONE else View.VISIBLE
         runCatching { windowManager.updateViewLayout(view, params) }
+        // Keep the touch window glued to the pill in Compact/Line only.
+        val tView = touchView
+        val tParams = touchParams
+        if (tView != null && tParams != null) {
+            tParams.width = widthPx
+            tParams.height = compactHeightPx(s)
+            tParams.x = params.x
+            tParams.y = params.y
+            tView.visibility = if (stage == IslandStage.Compact || stage == IslandStage.Line) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
+            runCatching { windowManager.updateViewLayout(tView, tParams) }
+        }
     }
+
+    private fun compactHeightPx(s: IslandSpec): Int =
+        if (settings.compactHeightDp > 0) s.dp(settings.compactHeightDp.toFloat())
+        else max(s.camHeightPx + s.dp(14f), s.dp(46f))
 
     private fun openItemTarget(item: IslandItem) {
         val target = item.onOpen
