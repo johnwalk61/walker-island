@@ -1,0 +1,198 @@
+package com.walker.walkerisland
+
+import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
+import android.content.Context
+import android.content.res.Configuration
+import android.os.PowerManager
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import android.view.accessibility.AccessibilityEvent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** Wires plugins -> controller -> overlay host, and suppression rules
+ *  (screen off, keyguard, landscape, inside our own app). Owned by the
+ *  accessibility service, which is the island's lifecycle anchor. */
+class IslandCoordinator(context: Context) {
+    private val appContext = context.applicationContext
+    val settings = IslandSettings(appContext)
+    val controller = IslandController()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    private var host: IslandWindowHost? = null
+    @Volatile private var notificationListener: IslandNotificationListener? = null
+    @Volatile private var foregroundPackage: String? = null
+    @Volatile private var started = false
+
+    private val notificationsPlugin = NotificationsPlugin(settings) { notificationListener }
+    private val mediaPlugin = MediaPlugin(settings) { notificationListener }
+    private val plugins: List<IslandPlugin> = listOf(
+        TimeBatteryPlugin(settings),
+        notificationsPlugin,
+        mediaPlugin,
+        TorchPlugin(settings),
+        WeatherPlugin(settings),
+        HousePlugin(settings)
+    )
+
+    fun start() {
+        if (started) return
+        started = true
+        host = IslandWindowHost(appContext, controller, settings).also { it.start() }
+        for (plugin in plugins) {
+            val pctx = PluginContext(appContext, scope) { key, item ->
+                controller.upsert("${plugin.id}/$key", item)
+            }
+            runCatching { plugin.onStart(pctx) }
+        }
+        updateSuppression()
+    }
+
+    fun stop() {
+        if (!started) return
+        started = false
+        for (plugin in plugins) runCatching { plugin.onStop() }
+        host?.stop()
+        host = null
+        scope.cancel()
+    }
+
+    fun onNotificationListenerConnected(listener: IslandNotificationListener) {
+        notificationListener = listener
+        IslandServices.notificationListener = listener
+        plugins.forEach { runCatching { it.refresh() } }
+    }
+
+    fun onNotificationListenerDisconnected() {
+        notificationListener = null
+        plugins.forEach { runCatching { it.refresh() } }
+    }
+
+    fun onNotificationPosted(sbn: StatusBarNotification) {
+        notificationsPlugin.onPosted(sbn)
+    }
+
+    fun onNotificationRemoved(key: String) {
+        notificationsPlugin.onRemoved(key)
+    }
+
+    fun onForegroundPackage(pkg: String?) {
+        foregroundPackage = pkg
+        updateSuppression()
+    }
+
+    fun onConfigChanged() {
+        host?.refreshSpec()
+        updateSuppression()
+    }
+
+    fun refreshAll() {
+        updateSuppression()
+        plugins.forEach { runCatching { it.refresh() } }
+    }
+
+    fun refreshSpec() {
+        host?.refreshSpec()
+    }
+
+    /**Publishes a throwaway item (setup-screen test buttons). */
+    fun testPeek() {
+        val item = IslandItem(
+            key = "demo",
+            priority = 8,
+            compact = listOf(
+                CompactCell("demo.icon", iconText = "👋"),
+                CompactCell("demo.text", text = "Hello!")
+            ),
+            line = LineContent(iconText = "👋", start = "Walker Island", end = "It works!"),
+            expanded = ExpandedContent {
+                androidx.compose.material3.Text(
+                    "👋 Walker Island is alive — this expanded view came from a test item.",
+                    color = androidx.compose.ui.graphics.Color.White,
+                    style = androidx.compose.material3.MaterialTheme.typography.bodyLarge
+                )
+            },
+            peekOnPublish = true
+        )
+        controller.upsert("test/demo", item)
+        scope.launch {
+            delay(20_000L)
+            controller.upsert("test/demo", null)
+        }
+    }
+
+    private fun updateSuppression() {
+        val pm = appContext.getSystemService(PowerManager::class.java)
+        val screenInteractive = pm?.isInteractive ?: true
+        val km = appContext.getSystemService(KeyguardManager::class.java)
+        val locked = km?.isKeyguardLocked ?: false
+        val landscape = appContext.resources.configuration.orientation ==
+            Configuration.ORIENTATION_LANDSCAPE
+        val inOwnApp = settings.hideInOwnApp && foregroundPackage == appContext.packageName
+        controller.setSuppressed(!screenInteractive || locked || landscape || inOwnApp)
+    }
+}
+
+/** Lifecycle anchor: an accessibility service (no window-content access —
+ *  see the config XML) that owns the coordinator for as long as the user
+ *  keeps Walker Island enabled in Accessibility settings. */
+class IslandAccessibilityService : AccessibilityService() {
+    private var coordinator: IslandCoordinator? = null
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        val c = IslandCoordinator(applicationContext)
+        coordinator = c
+        IslandServices.coordinator = c
+        c.start()
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val pkg = event?.packageName?.toString()
+        if (pkg != null) coordinator?.onForegroundPackage(pkg)
+    }
+
+    override fun onInterrupt() {}
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        coordinator?.onConfigChanged()
+    }
+
+    override fun onDestroy() {
+        coordinator?.stop()
+        if (IslandServices.coordinator == coordinator) IslandServices.coordinator = null
+        coordinator = null
+        super.onDestroy()
+    }
+}
+
+/** Feeds notifications into the coordinator's notification plugin and
+ *  enables media-session access for the media plugin. */
+class IslandNotificationListener : NotificationListenerService() {
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        IslandServices.notificationListener = this
+        IslandServices.coordinator?.onNotificationListenerConnected(this)
+    }
+
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        if (IslandServices.notificationListener == this) IslandServices.notificationListener = null
+        IslandServices.coordinator?.onNotificationListenerDisconnected()
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        sbn?.let { IslandServices.coordinator?.onNotificationPosted(it) }
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        sbn?.let { IslandServices.coordinator?.onNotificationRemoved(it.key) }
+    }
+}

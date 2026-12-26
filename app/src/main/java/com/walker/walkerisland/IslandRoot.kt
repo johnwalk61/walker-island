@@ -1,0 +1,214 @@
+package com.walker.walkerisland
+
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.StateFlow
+
+/** The island surface: one black rounded surface whose stage (Compact /
+ *  Line / Expanded) is decided by the controller. The overlay window is
+ *  sized by the host per stage; here we animate corners/content inside it. */
+@Composable
+fun IslandRoot(
+    controller: IslandController,
+    spec: StateFlow<IslandSpec>,
+    onOpenItem: (IslandItem) -> Unit
+) {
+    val stage by controller.stage.collectAsState()
+    val items by controller.items.collectAsState()
+    val focusedKey by controller.focusedKey.collectAsState()
+    val islandSpec by spec.collectAsState()
+
+    val focused = focusedKey?.let { items[it] }
+        ?: items.values.minByOrNull { it.priority }
+    val corner by animateDpAsState(
+        targetValue = if (stage == IslandStage.Expanded) 28.dp else 24.dp,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 300f),
+        label = "island-corner"
+    )
+    val compactHeight = maxOf(islandSpec.camHeightDp + 14f, 46f).dp
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(Color.Black, RoundedCornerShape(corner))
+            .pointerInput(stage, focusedKey) {
+                detectTapGestures {
+                    controller.touchActivity()
+                    when (stage) {
+                        IslandStage.Compact, IslandStage.Line -> controller.expandFocusedOrTop()
+                        else -> Unit
+                    }
+                }
+            }
+            .pointerInput(stage, focusedKey) {
+                var totalDrag = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { totalDrag = 0f },
+                    onVerticalDrag = { change, amount ->
+                        totalDrag += amount
+                        change.consume()
+                    },
+                    onDragEnd = {
+                        controller.touchActivity()
+                        when {
+                            totalDrag > 60f && stage == IslandStage.Compact -> controller.expandFocusedOrTop()
+                            totalDrag < -60f && stage == IslandStage.Expanded -> controller.collapse()
+                            totalDrag > 60f && stage == IslandStage.Line -> controller.expandFocusedOrTop()
+                        }
+                    }
+                )
+            }
+    ) {
+        when (stage) {
+            IslandStage.Hidden -> {
+                Spacer(Modifier.height(compactHeight))
+            }
+            IslandStage.Compact -> {
+                CompactRow(items.values, islandSpec.camWidthDp, compactHeight)
+            }
+            IslandStage.Line -> {
+                focused?.let { item ->
+                    LineRow(item, islandSpec.camWidthDp, compactHeight) {
+                        controller.expand(item.key)
+                    }
+                }
+            }
+            IslandStage.Expanded -> {
+                val item = focused
+                Column(
+                    Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp)
+                ) {
+                    // Keep the camera row clear; content starts below it.
+                    Spacer(Modifier.height((islandSpec.camHeightDp + 12f).dp))
+                    if (item?.expanded != null) {
+                        val scope = IslandExpandedScope(
+                            collapse = { controller.collapse() },
+                            dismiss = { controller.dismissFocused() },
+                            openApp = { onOpenItem(item) }
+                        )
+                        item.expanded.composable(scope)
+                    } else if (item != null) {
+                        Text(
+                            item.line?.start ?: item.key,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        item.line?.end?.takeIf { it.isNotBlank() }?.let {
+                            Text(it, color = Color(0xFFB0B0B0), style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactRow(items: Collection<IslandItem>, camWidthDp: Float, height: androidx.compose.ui.unit.Dp) {
+    val selected = compactSelection(items)
+    val pinnedCells = selected.filter { it.pinned }.flatMap { it.compact }
+    val dynamicCells = selected.filter { !it.pinned }.flatMap { it.compact }
+    Row(
+        Modifier.fillMaxWidth().height(height).padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        pinnedCells.forEach { CompactCellView(it) }
+        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.width(camWidthDp.dp))
+        Spacer(Modifier.weight(1f))
+        dynamicCells.forEach { CompactCellView(it) }
+    }
+}
+
+@Composable
+private fun LineRow(item: IslandItem, camWidthDp: Float, height: androidx.compose.ui.unit.Dp, onTap: () -> Unit) {
+    val line = item.line
+    Row(
+        Modifier.fillMaxWidth().height(height).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (line?.iconBitmap != null) {
+            Image(line.iconBitmap.asImageBitmap(), contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+        } else if (!line?.iconText.isNullOrBlank()) {
+            Text(line!!.iconText!!, fontSize = 16.sp(), color = Color.White)
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(
+            line?.start ?: item.key,
+            color = Color.White,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(camWidthDp.dp))
+        if (!line?.end.isNullOrBlank()) {
+            Text(
+                line!!.end,
+                color = Color(0xFFB0B0B0),
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactCellView(cell: CompactCell) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(horizontal = 5.dp)
+    ) {
+        if (cell.iconBitmap != null) {
+            Image(cell.iconBitmap.asImageBitmap(), contentDescription = null, modifier = Modifier.size(18.dp))
+        } else if (!cell.iconText.isNullOrBlank()) {
+            Text(cell.iconText, fontSize = 15.sp(), color = Color.White)
+        }
+        if (!cell.text.isNullOrBlank()) {
+            if (cell.iconBitmap != null || !cell.iconText.isNullOrBlank()) {
+                Spacer(Modifier.width(5.dp))
+            }
+            Text(
+                cell.text,
+                color = Color.White,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+private fun Int.sp() = androidx.compose.ui.unit.TextUnit(this.toFloat(), androidx.compose.ui.unit.TextUnitType.Sp)

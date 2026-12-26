@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Walker Island</string>
+    <string name="island_service_description">Walker Island: draws the island pill around your camera and shows time, battery, notifications, media and weather there. It does not read screen content.</string>
+</resources>

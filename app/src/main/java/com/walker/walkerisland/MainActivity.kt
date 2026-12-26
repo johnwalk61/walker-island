@@ -1,0 +1,313 @@
+package com.walker.walkerisland
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            val dark = androidx.compose.foundation.isSystemInDarkTheme()
+            MaterialTheme(
+                colorScheme = if (dark) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)
+            ) {
+                Surface(Modifier.fillMaxSize()) {
+                    IslandSetupScreen()
+                }
+            }
+        }
+    }
+}
+
+private data class PermStatus(val overlay: Boolean, val accessibility: Boolean, val notifListener: Boolean,
+                              val batteryOk: Boolean, val climateFound: Boolean, val infoFound: Boolean)
+
+private fun readStatus(context: Context): PermStatus {
+    val overlay = Settings.canDrawOverlays(context)
+    val enabledServices = runCatching {
+        Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: ""
+    }.getOrDefault("")
+    val mine = ComponentName(context, IslandAccessibilityService::class.java).flattenToString()
+    val accessibility = enabledServices.split(':').contains(mine)
+    val notifListener = NotificationManagerCompat.getEnabledListenerPackages(context)
+        .contains(context.packageName)
+    val pm = context.getSystemService(PowerManager::class.java)
+    val batteryOk = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+    fun installed(pkg: String) = runCatching {
+        context.packageManager.getPackageInfo(pkg, 0)
+        true
+    }.getOrDefault(false)
+    return PermStatus(
+        overlay = overlay,
+        accessibility = accessibility,
+        notifListener = notifListener,
+        batteryOk = batteryOk,
+        climateFound = installed("com.walker.walkerclimate"),
+        infoFound = installed("com.walker.walkerinfo")
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun IslandSetupScreen() {
+    val context = LocalContext.current
+    val settings = remember { IslandSettings(context) }
+    var status by remember { mutableStateOf(readStatus(context)) }
+    var showTime by remember { mutableStateOf(settings.showTime) }
+    var showBattery by remember { mutableStateOf(settings.showBattery) }
+    var showNotifications by remember { mutableStateOf(settings.showNotifications) }
+    var showMedia by remember { mutableStateOf(settings.showMedia) }
+    var showTorch by remember { mutableStateOf(settings.showTorch) }
+    var showWeather by remember { mutableStateOf(settings.showWeather) }
+    var hideInOwnApp by remember { mutableStateOf(settings.hideInOwnApp) }
+    var offsetX by remember { mutableIntStateOf(settings.camOffsetXDp) }
+    var offsetY by remember { mutableIntStateOf(settings.camOffsetYDp) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                status = readStatus(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun openIntent(intent: Intent) {
+        runCatching { context.startActivity(intent) }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(title = { Text("Walker Island") })
+        }
+    ) { padding ->
+        Column(
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                "A Dynamic Island for Android: a pill around your camera showing time, battery, notifications, media, flashlight, Walker Climate weather and Walker Info house status. Tap the pill to expand, swipe down to expand, swipe up inside expanded to collapse.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text("Setup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            PermRow(
+                title = "Display over other apps",
+                subtitle = if (status.overlay) "Granted ✓" else "Required for the island overlay",
+                granted = status.overlay,
+                onClick = {
+                    openIntent(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                    )
+                }
+            )
+            PermRow(
+                title = "Accessibility service",
+                subtitle = if (status.accessibility) "Enabled ✓ — island is running" else "Keeps the island alive in the background (no screen content is read)",
+                granted = status.accessibility,
+                onClick = { openIntent(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            )
+            PermRow(
+                title = "Notification access",
+                subtitle = if (status.notifListener) "Granted ✓ — notifications & media appear on the island" else "Shows notifications and now-playing media",
+                granted = status.notifListener,
+                onClick = { openIntent(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            )
+            PermRow(
+                title = "Battery unrestricted",
+                subtitle = if (status.batteryOk) "Unrestricted ✓" else "Recommended so Android doesn't kill the island",
+                granted = status.batteryOk,
+                onClick = {
+                    openIntent(
+                        Intent(
+                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                    )
+                }
+            )
+
+            Text("What to show", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            ToggleRow("🕐 Time next to the camera", showTime) {
+                showTime = it; settings.showTime = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("🔋 Battery", showBattery) {
+                showBattery = it; settings.showBattery = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("🔔 Notifications", showNotifications) {
+                showNotifications = it; settings.showNotifications = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("🎵 Now playing media", showMedia) {
+                showMedia = it; settings.showMedia = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("🔦 Flashlight indicator", showTorch) {
+                showTorch = it; settings.showTorch = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow(
+                "🌡️ Weather from Walker Climate" + if (status.climateFound) "" else " (Climate not installed)",
+                showWeather
+            ) {
+                showWeather = it; settings.showWeather = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("Hide island inside Walker Island app", hideInOwnApp) {
+                hideInOwnApp = it; settings.hideInOwnApp = it; IslandServices.coordinator?.refreshAll()
+            }
+
+            Text("Camera position", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                "Nudge the pill if it doesn't centre on your camera. Changes apply immediately.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OffsetRow("Horizontal", offsetX, -60, 60) { v ->
+                offsetX = v; settings.camOffsetXDp = v; IslandServices.coordinator?.refreshSpec()
+            }
+            OffsetRow("Vertical", offsetY, -20, 40) { v ->
+                offsetY = v; settings.camOffsetYDp = v; IslandServices.coordinator?.refreshSpec()
+            }
+
+            Text("Test", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(onClick = { IslandServices.coordinator?.testPeek() }) {
+                    Text("Peek test island")
+                }
+                OutlinedButton(onClick = { sendTestNotification(context) }) {
+                    Text("Send test notification")
+                }
+            }
+            Text(
+                "Walker Info data is read through its shared provider when installed" +
+                    if (status.infoFound) " ✓" else " (Walker Info not installed).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun PermRow(title: String, subtitle: String, granted: Boolean, onClick: () -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (!granted) {
+                Button(onClick = onClick) { Text("Open") }
+            } else {
+                Text("✓", style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun OffsetRow(label: String, value: Int, min: Int, max: Int, onChange: (Int) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        TextButton(onClick = { onChange((value - 5).coerceIn(min, max)) }) { Text("−5") }
+        Text("$value dp", style = MaterialTheme.typography.bodyMedium)
+        TextButton(onClick = { onChange((value + 5).coerceIn(min, max)) }) { Text("+5") }
+    }
+}
+
+private fun sendTestNotification(context: Context) {
+    val nm = context.getSystemService(NotificationManager::class.java) ?: return
+    if (nm.getNotificationChannel("island_test") == null) {
+        nm.createNotificationChannel(
+            NotificationChannel("island_test", "Walker Island tests", NotificationManager.IMPORTANCE_HIGH)
+        )
+    }
+    val intent = Intent(context, MainActivity::class.java)
+    val pi = android.app.PendingIntent.getActivity(
+        context, 0, intent,
+        android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+    )
+    val notif = NotificationCompat.Builder(context, "island_test")
+        .setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setContentTitle("Hello from Walker Island 👋")
+        .setContentText("This notification should mirror onto the island.")
+        .setContentIntent(pi)
+        .setAutoCancel(true)
+        .build()
+    runCatching { NotificationManagerCompat.from(context).notify(9901, notif) }
+}
