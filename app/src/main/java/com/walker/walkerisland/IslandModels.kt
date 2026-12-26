@@ -21,9 +21,10 @@ object IslandPriority {
     const val PINNED_BATTERY = 1
     const val CALL = 2
     const val NOTIFICATION = 3
-    const val MEDIA = 4
-    const val WEATHER = 5
-    const val TORCH = 6
+    const val WEATHER = 4
+    const val MEDIA = 5
+    const val CONNECTIVITY = 6
+    const val TORCH = 7
     const val DEFAULT = 10
 }
 
@@ -34,6 +35,14 @@ data class CompactCell(
     val iconBitmap: Bitmap? = null,
     val text: String? = null
 )
+
+/** Rough intrinsic width estimate (dp) used for compact budget/window
+ *  sizing: icon slot + spacer + ~7dp per text char + cell padding. */
+fun CompactCell.estimatedWidthDp(): Float {
+    val iconDp = if (iconBitmap != null || !iconText.isNullOrBlank()) 23f else 0f
+    val spacerDp = if (iconDp > 0f && !text.isNullOrBlank()) 5f else 0f
+    return iconDp + spacerDp + (text?.length ?: 0) * 7f + 10f
+}
 
 /** The single-line peek layout: icon, start text, camera gap, end text. */
 data class LineContent(
@@ -151,11 +160,12 @@ class IslandController(private val scope: CoroutineScope = CoroutineScope(Superv
 
     fun expandFocusedOrTop() {
         // Expand the highest-priority item that actually has an expanded
-        // view — pinned time/battery have none and must not swallow taps.
+        // view: dynamic (non-pinned) items first, pinned items (e.g. a
+        // charging battery, which un-pins for exactly this) as fallback.
+        val withExpanded = _items.value.entries.filter { it.value.expanded != null }
         val target = _focusedKey.value?.takeIf { _items.value[it]?.expanded != null }
-            ?: _items.value.entries
-                .filter { it.value.expanded != null }
-                .minByOrNull { it.value.priority }?.key
+            ?: withExpanded.filter { !it.value.pinned }.minByOrNull { it.value.priority }?.key
+            ?: withExpanded.minByOrNull { it.value.priority }?.key
             ?: return
         expand(target)
     }
@@ -236,13 +246,24 @@ class IslandSettings(context: Context) {
     var hideInOwnApp: Boolean
         get() = prefs.getBoolean("hide_in_own_app", true)
         set(v) = prefs.edit().putBoolean("hide_in_own_app", v).apply()
+    var showConnectivity: Boolean
+        get() = prefs.getBoolean("show_connectivity", true)
+        set(v) = prefs.edit().putBoolean("show_connectivity", v).apply()
+    var compactCellDp: Int
+        get() = prefs.getInt("compact_cell_dp", 58)
+        set(v) = prefs.edit().putInt("compact_cell_dp", v).apply()
     var hideStatusIcons: Boolean
         get() = prefs.getBoolean("hide_status_icons", false)
         set(v) = prefs.edit().putBoolean("hide_status_icons", v).apply()
-    /** Compact pill height in dp; 0 = auto (camera height + padding). */
+    /** Compact pill height offset in dp from auto; 0 = auto (camera height
+     *  + padding), negative = shorter, positive = taller. */
     var compactHeightDp: Int
         get() = prefs.getInt("compact_height_dp", 0)
         set(v) = prefs.edit().putInt("compact_height_dp", v).apply()
+    /** Pill background opacity percent; 100 = solid black. */
+    var islandOpacityPct: Int
+        get() = prefs.getInt("island_opacity_pct", 100)
+        set(v) = prefs.edit().putInt("island_opacity_pct", v).apply()
     var camOffsetXDp: Int
         get() = prefs.getInt("cam_offset_x", 0)
         set(v) = prefs.edit().putInt("cam_offset_x", v).apply()

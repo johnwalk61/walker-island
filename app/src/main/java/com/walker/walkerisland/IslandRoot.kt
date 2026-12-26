@@ -40,6 +40,7 @@ fun IslandRoot(
     controller: IslandController,
     spec: StateFlow<IslandSpec>,
     compactHeightDp: StateFlow<Int>,
+    opacityPct: StateFlow<Int>,
     onOpenItem: (IslandItem) -> Unit
 ) {
     val stage by controller.stage.collectAsState()
@@ -47,6 +48,7 @@ fun IslandRoot(
     val focusedKey by controller.focusedKey.collectAsState()
     val islandSpec by spec.collectAsState()
     val customHeightDp by compactHeightDp.collectAsState()
+    val opacity by opacityPct.collectAsState()
 
     val focused = focusedKey?.let { items[it] }
         ?: items.values.minByOrNull { it.priority }
@@ -55,13 +57,22 @@ fun IslandRoot(
         animationSpec = spring(dampingRatio = 0.82f, stiffness = 300f),
         label = "island-corner"
     )
-    val compactHeight = if (customHeightDp > 0) customHeightDp.dp
-        else maxOf(islandSpec.camHeightDp + 14f, 46f).dp
+    // Height pref is an offset from auto: 0 = auto, negative = shorter,
+    // positive = taller (floored at 28dp).
+    val autoHeightDp = maxOf(islandSpec.camHeightDp + 14f, 46f)
+    val compactHeight = if (customHeightDp != 0) {
+        (autoHeightDp + customHeightDp).coerceAtLeast(28f).dp
+    } else {
+        autoHeightDp.dp
+    }
 
     Box(
         Modifier
             .fillMaxWidth()
-            .background(Color.Black, RoundedCornerShape(corner))
+            .background(
+                Color.Black.copy(alpha = (opacity.coerceIn(0, 100) / 100f)),
+                RoundedCornerShape(corner)
+            )
             .pointerInput(stage, focusedKey) {
                 detectTapGestures {
                     controller.touchActivity()
@@ -96,7 +107,7 @@ fun IslandRoot(
                 Spacer(Modifier.height(compactHeight))
             }
             IslandStage.Compact -> {
-                CompactRow(items.values, islandSpec.camWidthDp, compactHeight)
+                CompactRow(items.values, islandSpec, compactHeight)
             }
             IslandStage.Line -> {
                 focused?.let { item ->
@@ -144,18 +155,21 @@ fun IslandRoot(
 }
 
 @Composable
-private fun CompactRow(items: Collection<IslandItem>, camWidthDp: Float, height: androidx.compose.ui.unit.Dp) {
-    val selected = compactSelection(items)
+private fun CompactRow(items: Collection<IslandItem>, spec: IslandSpec, height: androidx.compose.ui.unit.Dp) {
+    val camWidthDp = spec.camWidthDp
+    val selected = compactSelection(items, compactBudgetDp(spec))
     val pinnedCells = selected.filter { it.pinned }.flatMap { it.compact }
     val dynamicCells = selected.filter { !it.pinned }.flatMap { it.compact }
     Row(
         Modifier.fillMaxWidth().height(height).padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // Cells keep intrinsic width: compact selection is width-budgeted
+        // (compactSelection/compactBudgetDp) so admitted cells fit the
+        // window; the weight spacer absorbs slack around the camera.
         pinnedCells.forEach { CompactCellView(it) }
         Spacer(Modifier.weight(1f))
         Spacer(Modifier.width(camWidthDp.dp))
-        Spacer(Modifier.weight(1f))
         dynamicCells.forEach { CompactCellView(it) }
     }
 }
@@ -216,7 +230,9 @@ private fun CompactCellView(cell: CompactCell) {
                 color = Color.White,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                softWrap = false
             )
         }
     }

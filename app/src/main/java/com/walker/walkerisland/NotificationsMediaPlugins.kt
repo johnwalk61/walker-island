@@ -101,6 +101,10 @@ class NotificationsPlugin(
         val c = ctx ?: return
         val n = sbn.notification
         if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        // System notices (pkg=android, e.g. "Walker Island is displaying
+        // over other apps") are ongoing and would squat a compact slot
+        // forever; never mirror them.
+        if (sbn.packageName == "android") return
         if (!settings.showNotifications) {
             c.clear("notif/${sbn.key}")
             return
@@ -111,7 +115,6 @@ class NotificationsPlugin(
             ?.takeIf { it.isNotBlank() } ?: sbn.packageName
         val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
             ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty()
-        val timeText = SimpleDateFormat("h:mm", Locale.getDefault()).format(java.util.Date(sbn.postTime))
         val appLabel = runCatching {
             val pm = c.context.packageManager
             pm.getApplicationLabel(pm.getApplicationInfo(sbn.packageName, 0)).toString()
@@ -132,10 +135,13 @@ class NotificationsPlugin(
             IslandItem(
                 key = itemKey,
                 priority = if (isCall) IslandPriority.CALL else IslandPriority.NOTIFICATION,
+                // Icon-only compact cell: a text cell here hogged the width
+                // budget and squeezed weather/Wi-Fi out of compact (and a
+                // post-time value cell earlier read as a second clock).
+                // Full title/text show in the Line peek and expanded view.
                 compact = listOf(
-                    CompactCell("$itemKey.icon", iconBitmap = iconBitmap,
-                        iconText = if (iconBitmap == null) "🔔" else null),
-                    CompactCell("$itemKey.time", text = timeText)
+                    CompactCell("$itemKey.cell", iconBitmap = iconBitmap,
+                        iconText = if (iconBitmap == null) "🔔" else null)
                 ),
                 line = LineContent(
                     iconBitmap = iconBitmap,
@@ -288,9 +294,8 @@ class MediaPlugin(
                 key = "media",
                 priority = IslandPriority.MEDIA,
                 compact = listOf(
-                    CompactCell("media.icon", iconBitmap = artwork,
-                        iconText = if (artwork == null) "🎵" else null),
-                    CompactCell("media.title", text = title.take(18))
+                    CompactCell("media.cell", iconBitmap = artwork,
+                        iconText = if (artwork == null) "🎵" else null)
                 ),
                 line = LineContent(
                     iconBitmap = artwork,

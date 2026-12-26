@@ -118,6 +118,9 @@ private fun IslandSetupScreen() {
     var hideInOwnApp by remember { mutableStateOf(settings.hideInOwnApp) }
     var hideIcons by remember { mutableStateOf(settings.hideStatusIcons) }
     var pillHeight by remember { mutableIntStateOf(settings.compactHeightDp) }
+    var showConnectivity by remember { mutableStateOf(settings.showConnectivity) }
+    var cellWidth by remember { mutableIntStateOf(settings.compactCellDp) }
+    var opacity by remember { mutableIntStateOf(settings.islandOpacityPct) }
     var offsetX by remember { mutableIntStateOf(settings.camOffsetXDp) }
     var offsetY by remember { mutableIntStateOf(settings.camOffsetYDp) }
 
@@ -236,6 +239,9 @@ private fun IslandSetupScreen() {
             ToggleRow("🎵 Now playing media", showMedia) {
                 showMedia = it; settings.showMedia = it; IslandServices.coordinator?.refreshAll()
             }
+            ToggleRow("📶 Connectivity & hotspot", showConnectivity) {
+                showConnectivity = it; settings.showConnectivity = it; IslandServices.coordinator?.refreshAll()
+            }
             ToggleRow("🔦 Flashlight indicator", showTorch) {
                 showTorch = it; settings.showTorch = it; IslandServices.coordinator?.refreshAll()
             }
@@ -263,8 +269,14 @@ private fun IslandSetupScreen() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            OffsetRow("Pill height (0 = auto)", pillHeight, 0, 80) { v ->
+            OffsetRow("Cell width (pill length per item)", cellWidth, 40, 76) { v ->
+                cellWidth = v; settings.compactCellDp = v; IslandServices.coordinator?.refreshSpec()
+            }
+            OffsetRow("Pill height offset (0 = auto)", pillHeight, -60, 80) { v ->
                 pillHeight = v; settings.compactHeightDp = v; IslandServices.coordinator?.refreshSpec()
+            }
+            OffsetRow("Pill opacity (translucent)", opacity, 40, 100, suffix = " %") { v ->
+                opacity = v; settings.islandOpacityPct = v; IslandServices.coordinator?.refreshSpec()
             }
             OffsetRow("Horizontal", offsetX, -60, 60) { v ->
                 offsetX = v; settings.camOffsetXDp = v; IslandServices.coordinator?.refreshSpec()
@@ -327,14 +339,21 @@ private fun ToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Un
 }
 
 @Composable
-private fun OffsetRow(label: String, value: Int, min: Int, max: Int, onChange: (Int) -> Unit) {
+private fun OffsetRow(
+    label: String,
+    value: Int,
+    min: Int,
+    max: Int,
+    suffix: String = " dp",
+    onChange: (Int) -> Unit
+) {
     Row(
         Modifier.fillMaxWidth().padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
         TextButton(onClick = { onChange((value - 5).coerceIn(min, max)) }) { Text("−5") }
-        Text("$value dp", style = MaterialTheme.typography.bodyMedium)
+        Text("$value$suffix", style = MaterialTheme.typography.bodyMedium)
         TextButton(onClick = { onChange((value + 5).coerceIn(min, max)) }) { Text("+5") }
     }
 }

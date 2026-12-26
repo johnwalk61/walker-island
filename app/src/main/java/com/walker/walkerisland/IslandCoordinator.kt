@@ -40,6 +40,7 @@ class IslandCoordinator(context: Context) {
         TimeBatteryPlugin(settings),
         notificationsPlugin,
         mediaPlugin,
+        ConnectivityPlugin(settings),
         TorchPlugin(settings),
         WeatherPlugin(settings),
         HousePlugin(settings)

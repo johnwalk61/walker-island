@@ -12,6 +12,7 @@ import android.os.Looper
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.Composable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
@@ -51,15 +52,30 @@ class TimeBatteryPlugin(private val settings: IslandSettings) : IslandPlugin {
     private var ctx: PluginContext? = null
     private var batteryPct: Int? = null
     private var charging = false
+    private var battStatus = -1
+    private var battPlugged = 0
+    private var battHealth = -1
+    private var battTempTenths = 0
+    private var battVoltageMv = 0
+    private var battCycles = -1
+
+    private fun applyBatteryIntent(intent: Intent) {
+        val level = intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100)
+        if (level >= 0 && scale > 0) batteryPct = (level * 100 / scale)
+        battStatus = intent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+        charging = battStatus == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+            battStatus == android.os.BatteryManager.BATTERY_STATUS_FULL
+        battPlugged = intent.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0)
+        battHealth = intent.getIntExtra(android.os.BatteryManager.EXTRA_HEALTH, -1)
+        battTempTenths = intent.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0)
+        battVoltageMv = intent.getIntExtra(android.os.BatteryManager.EXTRA_VOLTAGE, 0)
+        battCycles = intent.getIntExtra("android.os.extra.CYCLE_COUNT", -1)
+    }
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            val level = intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
-            val scale = intent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100)
-            if (level >= 0 && scale > 0) batteryPct = (level * 100 / scale)
-            val status = intent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
-            charging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
-                status == android.os.BatteryManager.BATTERY_STATUS_FULL
+            applyBatteryIntent(intent)
             publishBattery()
         }
     }
@@ -69,12 +85,10 @@ class TimeBatteryPlugin(private val settings: IslandSettings) : IslandPlugin {
         runCatching {
             ctx.context.registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         }
-        batteryPct = runCatching {
+        runCatching {
             val sticky = ctx.context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            val level = sticky?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
-            val scale = sticky?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100) ?: 100
-            if (level >= 0 && scale > 0) level * 100 / scale else null
-        }.getOrNull()
+            if (sticky != null) applyBatteryIntent(sticky)
+        }
         ctx.scope.launch {
             while (true) {
                 refresh()
@@ -128,18 +142,78 @@ class TimeBatteryPlugin(private val settings: IslandSettings) : IslandPlugin {
             pct >= 40 -> "🪫"
             else -> "🔴"
         }
+        val statusLabel = when (battStatus) {
+            android.os.BatteryManager.BATTERY_STATUS_CHARGING -> "Charging"
+            android.os.BatteryManager.BATTERY_STATUS_DISCHARGING -> "Discharging"
+            android.os.BatteryManager.BATTERY_STATUS_FULL -> "Full"
+            android.os.BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "Not charging"
+            else -> "Unknown"
+        }
+        val pluggedLabel = when {
+            battPlugged and android.os.BatteryManager.BATTERY_PLUGGED_USB != 0 -> "USB"
+            battPlugged and android.os.BatteryManager.BATTERY_PLUGGED_AC != 0 -> "AC adapter"
+            battPlugged and android.os.BatteryManager.BATTERY_PLUGGED_WIRELESS != 0 -> "Wireless"
+            battPlugged and android.os.BatteryManager.BATTERY_PLUGGED_DOCK != 0 -> "Dock"
+            else -> "Battery only"
+        }
+        val healthLabel = when (battHealth) {
+            android.os.BatteryManager.BATTERY_HEALTH_GOOD -> "Good"
+            android.os.BatteryManager.BATTERY_HEALTH_OVERHEAT -> "Overheating"
+            android.os.BatteryManager.BATTERY_HEALTH_DEAD -> "Dead"
+            android.os.BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "Over voltage"
+            android.os.BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE -> "Failed"
+            android.os.BatteryManager.BATTERY_HEALTH_COLD -> "Too cold"
+            else -> "Unknown"
+        }
         c.publish(
             IslandItem(
                 key = "battery",
                 priority = IslandPriority.PINNED_BATTERY,
-                pinned = true,
+                // While charging the battery un-pins so a tap on the pill
+                // expands it (top non-pinned candidate by priority);
+                // discharging it stays a pinned compact fixture.
+                pinned = !charging,
                 compact = listOf(
                     CompactCell("battery.cell", iconText = icon, text = "$pct%")
                 ),
-                line = LineContent(iconText = icon, start = "Battery", end = "$pct%" + if (charging) " · charging" else "")
+                line = LineContent(iconText = icon, start = "Battery", end = "$pct%" + if (charging) " · charging" else ""),
+                expanded = ExpandedContent {
+                    Column {
+                        Text(
+                            "$pct%",
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Text(
+                            statusLabel + " · " + pluggedLabel,
+                            color = Color(0xFFB0B0B0),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        BatteryDetailLine("Health", healthLabel)
+                        if (battTempTenths != 0) {
+                            BatteryDetailLine("Temperature", String.format(Locale.ROOT, "%.1f°C", battTempTenths / 10.0))
+                        }
+                        if (battVoltageMv > 0) {
+                            BatteryDetailLine("Voltage", String.format(Locale.ROOT, "%.2f V", battVoltageMv / 1000.0))
+                        }
+                        if (battCycles >= 0) {
+                            BatteryDetailLine("Charge cycles", "$battCycles")
+                        }
+                    }
+                }
             )
         )
     }
+}
+
+@Composable
+private fun BatteryDetailLine(label: String, value: String) {
+    Text(
+        "$label: $value",
+        color = Color(0xFFD6D6D6),
+        style = MaterialTheme.typography.bodyMedium
+    )
 }
 
 /** Flashlight state from CameraManager torch callbacks. */
@@ -195,8 +269,7 @@ class TorchPlugin(private val settings: IslandSettings) : IslandPlugin {
                 key = "torch",
                 priority = IslandPriority.TORCH,
                 compact = listOf(
-                    CompactCell("torch.icon", iconText = "🔦"),
-                    CompactCell("torch.text", text = "On")
+                    CompactCell("torch.cell", iconText = "🔦")
                 ),
                 line = LineContent(iconText = "🔦", start = "Flashlight", end = "On"),
                 onOpen = {
@@ -508,8 +581,7 @@ class HousePlugin(private val settings: IslandSettings) : IslandPlugin {
                 key = "house",
                 priority = if (attention.isNotEmpty()) IslandPriority.CALL else 9,
                 compact = listOf(
-                    CompactCell("house.icon", iconText = compactIcon),
-                    CompactCell("house.text", text = compactText)
+                    CompactCell("house.cell", iconText = compactIcon, text = compactText)
                 ),
                 line = LineContent(iconText = compactIcon, start = lineStart, end = lineEnd),
                 expanded = ExpandedContent {

@@ -35,9 +35,15 @@ import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.min
 
-/** Camera geometry in pixels, measured from the display cutout. */
+/** Camera geometry in pixels, measured from the display cutout.
+ *  camHeightPx is the *effective* camera diameter: the cutout bounding
+ *  rect's height spans the whole status strip on punch-hole displays
+ *  (e.g. 173px tall vs an 84px camera circle on Pixel 9), so the smaller
+ *  of width/height is the honest diameter proxy. camCenterYPx is the
+ *  rect centre, used to vertically centre the pill on the camera. */
 data class IslandSpec(
     val camCenterXPx: Int,
+    val camCenterYPx: Int,
     val camWidthPx: Int,
     val camHeightPx: Int,
     val camTopPx: Int,
@@ -51,22 +57,34 @@ data class IslandSpec(
 
 /** Compact-stage selection, shared by host (width) and UI (cells):
  *  pinned items first (next to the camera), then by priority, up to
- *  5 cells total. */
-fun compactSelection(items: Collection<IslandItem>): List<IslandItem> {
+ *  5 cells total, and — when [budgetDp] is given — only while the
+ *  estimated content width fits the budget. Items that don't fit are
+ *  skipped (later, narrower ones may still fit) so the pill shows fewer
+ *  readable cells instead of ellipsizing every cell. The first item is
+ *  always admitted. */
+fun compactSelection(items: Collection<IslandItem>, budgetDp: Float = Float.MAX_VALUE): List<IslandItem> {
     val sorted = items.sortedWith(
         compareBy<IslandItem> { if (it.pinned) 0 else 1 }.thenBy { it.priority }
     )
     var cells = 0
+    var estWidth = 0f
     val out = mutableListOf<IslandItem>()
     for (item in sorted) {
         val itemCells = item.compact.size.coerceAtLeast(1)
-        if (cells + itemCells > 5 && out.isNotEmpty()) continue
+        val itemEst = item.compact.fold(0f) { acc, c -> acc + c.estimatedWidthDp() }
+        if (out.isNotEmpty() && (cells + itemCells > 5 || estWidth + itemEst > budgetDp)) continue
         out += item
         cells += itemCells
+        estWidth += itemEst
         if (cells >= 5) break
     }
     return out
 }
+
+/** Width budget (dp) for compact cell content: screen minus window
+ *  margins, the camera gap, row padding and slack. */
+fun compactBudgetDp(spec: IslandSpec): Float =
+    spec.screenWidthPx / spec.density - 16f - spec.camWidthDp - 32f
 
 /** Owns the overlay window: one ComposeView in a TYPE_APPLICATION_OVERLAY
  *  window whose width follows the island stage and stays centred on the
@@ -90,6 +108,7 @@ class IslandWindowHost(
 
     val spec = MutableStateFlow(computeSpec())
     val compactHeightDp = MutableStateFlow(settings.compactHeightDp)
+    val islandOpacityPct = MutableStateFlow(settings.islandOpacityPct)
 
     private var composeView: ComposeView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
@@ -113,8 +132,9 @@ class IslandWindowHost(
             if (rect != null) {
                 IslandSpec(
                     camCenterXPx = rect.centerX(),
+                    camCenterYPx = rect.centerY(),
                     camWidthPx = rect.width(),
-                    camHeightPx = rect.height(),
+                    camHeightPx = minOf(rect.width(), rect.height()),
                     camTopPx = rect.top,
                     screenWidthPx = bounds.width(),
                     density = density
@@ -124,6 +144,7 @@ class IslandWindowHost(
                     .getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top
                 IslandSpec(
                     camCenterXPx = bounds.width() / 2,
+                    camCenterYPx = statusTop + (14 * density).toInt(),
                     camWidthPx = (110 * density).toInt(),
                     camHeightPx = (28 * density).toInt(),
                     camTopPx = statusTop,
@@ -134,6 +155,7 @@ class IslandWindowHost(
         }.getOrDefault(
             IslandSpec(
                 camCenterXPx = (context.resources.displayMetrics.widthPixels) / 2,
+                camCenterYPx = (42 * density).toInt(),
                 camWidthPx = (110 * density).toInt(),
                 camHeightPx = (28 * density).toInt(),
                 camTopPx = (28 * density).toInt(),
@@ -158,6 +180,7 @@ class IslandWindowHost(
                         controller = controller,
                         spec = spec,
                         compactHeightDp = compactHeightDp,
+                        opacityPct = islandOpacityPct,
                         onOpenItem = { item -> openItemTarget(item) }
                     )
                 }
@@ -180,7 +203,7 @@ class IslandWindowHost(
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
             x = xForWidth(widthPx, s)
-            y = yForSpec(s)
+            y = yForSpec(s, compactHeightPx(s))
         }
         layoutParams = params
         composeView = view
@@ -237,7 +260,7 @@ class IslandWindowHost(
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
             x = xForWidth(widthPx, s)
-            y = yForSpec(s)
+            y = yForSpec(s, compactHeightPx(s))
         }
         touchView = tView
         touchParams = tParams
@@ -274,11 +297,14 @@ class IslandWindowHost(
     fun refreshSpec() {
         spec.value = computeSpec()
         compactHeightDp.value = settings.compactHeightDp
+        islandOpacityPct.value = settings.islandOpacityPct
         applyLayout()
     }
 
-    private fun yForSpec(s: IslandSpec): Int =
-        s.camTopPx + s.dp(settings.camOffsetYDp.toFloat())
+    /** Pill top Y: vertically centred on the camera centre for the given
+     *  pill height, plus the user's vertical nudge. */
+    private fun yForSpec(s: IslandSpec, heightPx: Int): Int =
+        max(0, s.camCenterYPx - heightPx / 2 + s.dp(settings.camOffsetYDp.toFloat()))
 
     private fun xForWidth(widthPx: Int, s: IslandSpec): Int {
         val centered = s.camCenterXPx - widthPx / 2 + s.dp(settings.camOffsetXDp.toFloat())
@@ -290,8 +316,16 @@ class IslandWindowHost(
         val widthDp = when (stage) {
             IslandStage.Hidden -> s.camWidthDp
             IslandStage.Compact -> {
-                val cells = compactSelection(items).sumOf { it.compact.size.coerceAtLeast(1) }
-                (s.camWidthDp + cells * 58f + 24f).coerceAtMost(s.screenWidthPx / s.density - 16f)
+                val selected = compactSelection(items, compactBudgetDp(s))
+                val cells = selected.sumOf { it.compact.size.coerceAtLeast(1) }
+                val slotDp = s.camWidthDp + cells * settings.compactCellDp.toFloat() + 24f
+                // Content estimate: a fixed per-cell slot undercounts wide
+                // cells (e.g. a notification title), which then push the
+                // rightmost cells off the pill edge. Estimate from actual
+                // text, take the larger of slot/content.
+                val contentDp = s.camWidthDp + 32f + selected.flatMap { it.compact }
+                    .fold(0f) { acc, cell -> acc + cell.estimatedWidthDp() }
+                maxOf(slotDp, contentDp).coerceAtMost(s.screenWidthPx / s.density - 16f)
             }
             IslandStage.Line -> min(360f, s.screenWidthPx / s.density - 24f)
             IslandStage.Expanded -> min(368f, s.screenWidthPx / s.density - 24f)
@@ -308,7 +342,7 @@ class IslandWindowHost(
         val widthPx = widthForStage(stage, s)
         params.width = widthPx
         params.x = xForWidth(widthPx, s)
-        params.y = yForSpec(s)
+        params.y = yForSpec(s, compactHeightPx(s))
         view.visibility = if (stage == IslandStage.Hidden) View.GONE else View.VISIBLE
         runCatching { windowManager.updateViewLayout(view, params) }
         // Keep the touch window glued to the pill in Compact/Line only.
@@ -328,9 +362,11 @@ class IslandWindowHost(
         }
     }
 
-    private fun compactHeightPx(s: IslandSpec): Int =
-        if (settings.compactHeightDp > 0) s.dp(settings.compactHeightDp.toFloat())
-        else max(s.camHeightPx + s.dp(14f), s.dp(46f))
+    private fun compactHeightPx(s: IslandSpec): Int {
+        val autoPx = max(s.camHeightPx + s.dp(14f), s.dp(46f))
+        val pref = settings.compactHeightDp
+        return if (pref != 0) max(autoPx + s.dp(pref.toFloat()), s.dp(28f)) else autoPx
+    }
 
     private fun openItemTarget(item: IslandItem) {
         val target = item.onOpen
