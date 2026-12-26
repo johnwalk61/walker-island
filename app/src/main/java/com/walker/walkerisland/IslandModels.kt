@@ -41,12 +41,14 @@ data class CompactCell(
 
 /** Rough intrinsic width estimate (dp) used for compact budget/window
  *  sizing, symmetric layout, and tap hit-mapping: icon slot + spacer +
- *  ~7dp per text char + cell padding. Icon/text are sp-sized, so those
- *  parts scale with the system font scale. */
+ *  ~8dp per text char + cell padding. Icon/text are sp-sized, so those
+ *  parts scale with the system font scale. Deliberately conservative:
+ *  underestimating lets admission approve sets that overflow the fixed
+ *  pill width and clip at the right edge. */
 fun CompactCell.estimatedWidthDp(fontScale: Float = 1f): Float {
-    val iconDp = if (iconBitmap != null || !iconText.isNullOrBlank()) 16f * fontScale else 0f
+    val iconDp = if (iconBitmap != null || !iconText.isNullOrBlank()) 20f * fontScale else 0f
     val spacerDp = if (iconDp > 0f && !text.isNullOrBlank()) 5f else 0f
-    return iconDp + spacerDp + (text?.length ?: 0) * 7f * fontScale + 10f
+    return iconDp + spacerDp + (text?.length ?: 0) * 8f * fontScale + 10f
 }
 
 /** A transient notification shown in the lower capsule window (below the
@@ -64,6 +66,14 @@ data class CapsuleNotification(
     /** One-time code detected in the notification, if any (tap copies it). */
     val otpCode: String? = null,
     val onTap: () -> Unit = {}
+)
+
+/** UI state for the download second pill below the main island. */
+data class ProgressPillUi(
+    val title: String,
+    val pct: Int?,
+    val fraction: Float,
+    val indeterminate: Boolean
 )
 
 /** Compact category of an item, for user-orderable compact priority

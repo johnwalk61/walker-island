@@ -102,10 +102,12 @@ class ProgressPlugin(
         val c = ctx ?: return
         if (!settings.showProgress) {
             c.clear("progress")
+            IslandServices.coordinator?.hideProgressPill()
             return
         }
         val listener = listenerProvider() ?: run {
             c.clear("progress")
+            IslandServices.coordinator?.hideProgressPill()
             return
         }
         val active = runCatching { listener.activeNotifications?.toList() }
@@ -115,6 +117,7 @@ class ProgressPlugin(
         }.maxByOrNull { it.postTime }
         if (chosen == null) {
             c.clear("progress")
+            IslandServices.coordinator?.hideProgressPill()
             return
         }
         val pct = if (chosen.max > 0) {
@@ -132,6 +135,14 @@ class ProgressPlugin(
         } else {
             pct / 100f
         }
+        IslandServices.coordinator?.showProgressPill(
+            ProgressPillUi(
+                title = chosen.title,
+                pct = if (chosen.indeterminate) null else pct,
+                fraction = fraction,
+                indeterminate = chosen.indeterminate
+            )
+        )
         c.publish(
             IslandItem(
                 key = "progress",
@@ -139,12 +150,10 @@ class ProgressPlugin(
                 // cell should surface over ambient items while running
                 // (and yield again as soon as the download finishes).
                 priority = IslandPriority.MEDIA,
-                compact = listOf(
-                    CompactCell(
-                        "progress.cell", iconText = "📥",
-                        text = if (chosen.indeterminate) null else "$pct%"
-                    )
-                ),
+                // No compact cell: downloads get their own second pill
+                // below the island (see showProgressPill) so the main
+                // pill's cells are never displaced or clipped.
+                compact = emptyList(),
                 line = LineContent(
                     iconText = "📥", start = chosen.title,
                     end = if (chosen.indeterminate) "" else "$pct%"

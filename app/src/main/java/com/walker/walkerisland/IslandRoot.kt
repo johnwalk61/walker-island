@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -315,6 +316,56 @@ private fun CompactCellView(cell: CompactCell) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 softWrap = false
+            )
+        }
+    }
+}
+
+/** Download second pill: title + percentage over a progress bar,
+ *  shown below the main pill only while a download is active. */
+@Composable
+fun ProgressPillContent(
+    state: StateFlow<ProgressPillUi?>,
+    opacityPct: StateFlow<Int>,
+    onTap: () -> Unit
+) {
+    val pill by state.collectAsState()
+    val opacity by opacityPct.collectAsState()
+    val p = pill ?: return
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(
+                Color.Black.copy(alpha = (opacity.coerceIn(0, 100) / 100f)),
+                RoundedCornerShape(24.dp)
+            )
+            .clickable { onTap() }
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                p.title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                if (p.indeterminate || p.pct == null) "…" else "${p.pct}%",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color(0xFFB0B0B0)
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        if (p.indeterminate) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        } else {
+            LinearProgressIndicator(
+                progress = { p.fraction.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }

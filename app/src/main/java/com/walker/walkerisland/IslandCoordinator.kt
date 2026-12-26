@@ -189,6 +189,14 @@ class IslandCoordinator(context: Context) {
         host?.dismissCapsule(key)
     }
 
+    fun showProgressPill(ui: ProgressPillUi) {
+        host?.showProgressPill(ui)
+    }
+
+    fun hideProgressPill() {
+        host?.hideProgressPill()
+    }
+
     fun onForegroundPackage(pkg: String?) {
         foregroundPackage = pkg
         updateSuppression()

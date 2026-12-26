@@ -222,6 +222,9 @@ class IslandWindowHost(
     private val capsuleState = MutableStateFlow<CapsuleNotification?>(null)
     private val capsuleQueue = ArrayDeque<CapsuleNotification>()
     private var capsuleJob: Job? = null
+    private var progressPillView: ComposeView? = null
+    private var progressPillParams: WindowManager.LayoutParams? = null
+    private val progressPillState = MutableStateFlow<ProgressPillUi?>(null)
     @Volatile private var showing = false
 
     init {
@@ -489,6 +492,48 @@ class IslandWindowHost(
         runCatching { windowManager.addView(cView, cParams) }
             .onFailure { android.util.Log.w("WalkerIsland", "capsule addView failed: ${it.message}") }
         cView.visibility = View.GONE
+        // Download second pill: progress line below the main pill while
+        // a download is active (hidden while a capsule shows or the
+        // island is expanded/hidden).
+        val pView = ComposeView(context).apply {
+            setViewTreeLifecycleOwner(this@IslandWindowHost)
+            setViewTreeSavedStateRegistryOwner(this@IslandWindowHost)
+            setViewTreeViewModelStoreOwner(this@IslandWindowHost)
+            setContent {
+                androidx.compose.material3.MaterialTheme(
+                    colorScheme = androidx.compose.material3.darkColorScheme()
+                ) {
+                    ProgressPillContent(
+                        state = progressPillState,
+                        opacityPct = islandOpacityPct,
+                        onTap = { onProgressPillTap() }
+                    )
+                }
+            }
+        }
+        val pWidth = s.dp(s.compactWidthDp)
+        val pParams = WindowManager.LayoutParams(
+            pWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= 28) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            x = xForWidth(pWidth, s)
+            y = progressPillY(s)
+        }
+        progressPillView = pView
+        progressPillParams = pParams
+        runCatching { windowManager.addView(pView, pParams) }
+            .onFailure { android.util.Log.w("WalkerIsland", "progress pill addView failed: ${it.message}") }
+        pView.visibility = View.GONE
         view.visibility = if (controller.stage.value == IslandStage.Hidden) View.GONE else View.VISIBLE
         showing = true
         lifecycleRegistry.currentState = Lifecycle.State.RESUMED
@@ -512,6 +557,10 @@ class IslandWindowHost(
         capsuleView?.let { runCatching { windowManager.removeViewImmediate(it) } }
         capsuleView = null
         capsuleParams = null
+        progressPillState.value = null
+        progressPillView?.let { runCatching { windowManager.removeViewImmediate(it) } }
+        progressPillView = null
+        progressPillParams = null
         composeView = null
         touchView = null
         touchParams = null
@@ -591,6 +640,7 @@ class IslandWindowHost(
             showNextCapsule()
         }
         applyCapsuleLayout()
+        applyProgressPillLayout()
     }
 
     private fun compactHeightPx(s: IslandSpec): Int {
@@ -632,6 +682,7 @@ class IslandWindowHost(
         capsuleView?.visibility = View.VISIBLE
         buzz(8)
         applyCapsuleLayout()
+        applyProgressPillLayout()
         restartCapsuleTimer()
     }
 
@@ -643,6 +694,7 @@ class IslandWindowHost(
         capsuleView?.visibility = View.GONE
         if (open) runCatching { current.onTap() }
         showNextCapsule()
+        applyProgressPillLayout()
     }
 
     private fun restartCapsuleTimer() {
@@ -685,6 +737,50 @@ class IslandWindowHost(
             )
         }
     }
+
+    // --- Download second pill (below the main pill while active) ---
+
+    fun showProgressPill(ui: ProgressPillUi) {
+        if (!showing) return
+        val wasShowing = progressPillState.value != null
+        progressPillState.value = ui
+        if (!wasShowing) buzz(6)
+        applyProgressPillLayout()
+    }
+
+    fun hideProgressPill() {
+        progressPillState.value = null
+        progressPillView?.visibility = View.GONE
+    }
+
+    private fun onProgressPillTap() {
+        val entry = controller.items.value.entries
+            .firstOrNull { it.value.key == "progress" }
+        if (entry != null && entry.value.expanded != null) {
+            controller.expand(entry.key)
+        }
+    }
+
+    private fun applyProgressPillLayout() {
+        val pView = progressPillView ?: return
+        val pParams = progressPillParams ?: return
+        if (!showing) return
+        val s = spec.value
+        val stage = controller.stage.value
+        val visible = progressPillState.value != null &&
+            capsuleState.value == null &&
+            (stage == IslandStage.Compact || stage == IslandStage.Line)
+        pView.visibility = if (visible) View.VISIBLE else View.GONE
+        if (!visible) return
+        val w = s.dp(s.compactWidthDp)
+        pParams.width = w
+        pParams.x = xForWidth(w, s)
+        pParams.y = progressPillY(s)
+        runCatching { windowManager.updateViewLayout(pView, pParams) }
+    }
+
+    private fun progressPillY(s: IslandSpec): Int =
+        yForSpec(s, compactHeightPx(s)) + compactHeightPx(s) + s.dp(8f)
 
     /** Compact taps hit the tapped cell's item directly (tap 🗓 to open
      *  Today's list, tap ☀️ for weather, …); taps on the camera gap,
