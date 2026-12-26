@@ -36,6 +36,7 @@ class IslandCoordinator(context: Context) {
     @Volatile private var notificationListener: IslandNotificationListener? = null
     @Volatile private var foregroundPackage: String? = null
     @Volatile private var shadeOpen = false
+    private var shadeResetJob: kotlinx.coroutines.Job? = null
     @Volatile private var started = false
 
     private val notificationsPlugin = NotificationsPlugin(settings) { notificationListener }
@@ -138,6 +139,15 @@ class IslandCoordinator(context: Context) {
     fun onShadeVisibilityChanged(open: Boolean) {
         if (shadeOpen == open) return
         shadeOpen = open
+        android.util.Log.d("WalkerIsland", "shadeOpen=$open")
+        shadeResetJob?.cancel()
+        if (open) {
+            // Failsafe: never stay hidden forever if a close event is missed.
+            shadeResetJob = scope.launch {
+                kotlinx.coroutines.delay(60_000L)
+                if (shadeOpen) onShadeVisibilityChanged(false)
+            }
+        }
         updateSuppression()
         updateStatusBarIcons()
     }
@@ -276,7 +286,22 @@ class IslandAccessibilityService : AccessibilityService() {
         // becoming active means the shade closed. Package + event type
         // only (no window-content retrieval needed).
         if (event != null && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            coordinator?.onShadeVisibilityChanged(pkg == "com.android.systemui")
+            val cls = event.className?.toString().orEmpty()
+            if (pkg == "com.android.systemui") {
+                android.util.Log.d(
+                    "WalkerIsland",
+                    "systemui window-state: class=$cls windowId=${event.windowId}"
+                )
+            }
+            // Only panel-like SystemUI windows count as shade: transient
+            // SystemUI surfaces (volume dialog etc.) must not stick the
+            // island hidden, since their dismissal may not re-fire a
+            // window-state-changed event for the underlying app.
+            val shadeLike = pkg == "com.android.systemui" && (
+                cls.contains("Panel") || cls.contains("Shade") ||
+                    cls == "android.widget.FrameLayout"
+                )
+            coordinator?.onShadeVisibilityChanged(shadeLike)
         }
     }
 

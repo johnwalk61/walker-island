@@ -112,9 +112,18 @@ class ProgressPlugin(
         }
         val active = runCatching { listener.activeNotifications?.toList() }
             .getOrNull().orEmpty()
-        val chosen = active.mapNotNull { sbn ->
+        val candidates = active.mapNotNull { sbn ->
             runCatching { progressCandidate(sbn) }.getOrNull()
-        }.maxByOrNull { it.postTime }
+        }
+        if (candidates.isNotEmpty()) {
+            val seenNow = candidates.map { it.pkg }.toSet()
+            val known = settings.progressSeenPkgs
+            if (!known.containsAll(seenNow)) {
+                settings.progressSeenPkgs = known + seenNow
+            }
+        }
+        val ignored = settings.progressIgnoredPkgs
+        val chosen = candidates.filter { it.pkg !in ignored }.maxByOrNull { it.postTime }
         if (chosen == null) {
             c.clear("progress")
             IslandServices.coordinator?.hideProgressPill()

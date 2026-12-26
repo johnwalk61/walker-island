@@ -10,8 +10,9 @@
   should show a ticking ⏱ countdown, jump priority in the final minute,
   tap cell for expanded view with progress bar. Shell `SET_TIMER`
   intent is unresolvable from adb, so only testable from the Clock app.
-- **Download progress (v1.12):** start a large download; a 📥 % cell
-  should appear while it runs (untested live — no active download handy).
+- **Download progress (v1.12+, second pill in v1.18):** verified live
+  with the test-progress notification and a real Syncthing sync at 93%.
+  Per-app ignore list added in v1.19 (Syncthing ignored by user choice).
 - App-release debug builds are installed on the Pixel 9 for testing;
   GitHub releases carry the signed APKs.
 

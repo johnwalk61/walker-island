@@ -141,6 +141,8 @@ private fun IslandSetupScreen() {
     var showTimer by remember { mutableStateOf(settings.showTimer) }
     var showSoundMode by remember { mutableStateOf(settings.showSoundMode) }
     var showProgress by remember { mutableStateOf(settings.showProgress) }
+    var progressSeen by remember { mutableStateOf(settings.progressSeenPkgs) }
+    var progressIgnored by remember { mutableStateOf(settings.progressIgnoredPkgs) }
     var showNavigation by remember { mutableStateOf(settings.showNavigation) }
     var showDeviceState by remember { mutableStateOf(settings.showDeviceState) }
     var hapticsEnabled by remember { mutableStateOf(settings.hapticsEnabled) }
@@ -255,6 +257,8 @@ private fun IslandSetupScreen() {
                     androidx.core.content.ContextCompat.checkSelfPermission(
                         context, android.Manifest.permission.POST_NOTIFICATIONS
                     ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                progressSeen = settings.progressSeenPkgs
+                progressIgnored = settings.progressIgnoredPkgs
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -463,6 +467,48 @@ private fun IslandSetupScreen() {
             }
             ToggleRow("📥 Download progress", showProgress) {
                 showProgress = it; settings.showProgress = it; IslandServices.coordinator?.refreshAll()
+            }
+            if (showProgress) {
+                Text("Progress apps", style = MaterialTheme.typography.bodyLarge)
+                if (progressSeen.isEmpty()) {
+                    Text(
+                        "Apps that post progress notifications will appear here.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    progressSeen.sorted().forEach { pkg ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    appLabelFor(context, pkg),
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                                Text(
+                                    pkg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = pkg !in progressIgnored,
+                                onCheckedChange = { checked ->
+                                    val updated = if (checked) {
+                                        progressIgnored - pkg
+                                    } else {
+                                        progressIgnored + pkg
+                                    }
+                                    progressIgnored = updated
+                                    settings.progressIgnoredPkgs = updated
+                                    IslandServices.coordinator?.refreshAll()
+                                }
+                            )
+                        }
+                    }
+                }
             }
             ToggleRow("🧭 Navigation", showNavigation) {
                 showNavigation = it; settings.showNavigation = it; IslandServices.coordinator?.refreshAll()
@@ -730,6 +776,11 @@ private fun PermRow(title: String, subtitle: String, granted: Boolean, buttonTex
         }
     }
 }
+
+private fun appLabelFor(context: Context, pkg: String): String = runCatching {
+    val pm = context.packageManager
+    pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+}.getOrDefault(pkg)
 
 private fun compactCategoryLabel(cat: String): String = when (cat) {
     "time" -> "🕐 Clock"

@@ -384,6 +384,15 @@ class IslandSettings(context: Context) {
     var showProgress: Boolean
         get() = prefs.getBoolean("show_progress", true)
         set(v) = prefs.edit().putBoolean("show_progress", v).apply()
+    /** Packages excluded from the progress second pill (e.g. Syncthing,
+     *  whose sync notification is always present). */
+    var progressIgnoredPkgs: Set<String>
+        get() = prefs.getStringSet("progress_ignored_pkgs", emptySet()) ?: emptySet()
+        set(v) = prefs.edit().putStringSet("progress_ignored_pkgs", v).apply()
+    /** Packages ever seen posting progress notifications (picker list). */
+    var progressSeenPkgs: Set<String>
+        get() = prefs.getStringSet("progress_seen_pkgs", emptySet()) ?: emptySet()
+        set(v) = prefs.edit().putStringSet("progress_seen_pkgs", v).apply()
     var showNavigation: Boolean
         get() = prefs.getBoolean("show_navigation", true)
         set(v) = prefs.edit().putBoolean("show_navigation", v).apply()
