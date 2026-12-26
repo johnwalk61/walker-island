@@ -106,10 +106,22 @@ fun compactSelection(
     return out
 }
 
-/** Splits dynamic compact cells between the left (beside pinned) and
- *  right of the camera gap, minimising the estimated width imbalance.
- *  Shared by the UI row and the host's camera-anchored window position. */
-fun compactSplit(selected: List<IslandItem>): Pair<List<CompactCell>, List<CompactCell>> {
+/** Symmetric compact layout: dynamic cells split across both sides of
+ *  the camera gap minimising estimated imbalance; lead/trail spacers
+ *  (one is zero) mirror the narrower side so both pill sides are equal
+ *  around the camera. Shared by the UI row, host width, and tap hit-
+ *  mapping in the touch window. Row padding is 10dp each side. */
+data class CompactLayout(
+    val leftDyn: List<CompactCell>,
+    val rightDyn: List<CompactCell>,
+    val leftEstDp: Float,
+    val rightEstDp: Float,
+    val leadSpacerDp: Float,
+    val trailSpacerDp: Float,
+    val symmetricWidthDp: Float
+)
+
+fun compactLayout(selected: List<IslandItem>, camWidthDp: Float): CompactLayout {
     val pinnedCells = selected.filter { it.pinned }.flatMap { it.compact }
     val dynCells = selected.filter { !it.pinned }.flatMap { it.compact }
     val pinnedEst = pinnedCells.fold(0f) { acc, c -> acc + c.estimatedWidthDp() }
@@ -126,15 +138,19 @@ fun compactSplit(selected: List<IslandItem>): Pair<List<CompactCell>, List<Compa
             bestK = k
         }
     }
-    return dynCells.take(bestK) to dynCells.drop(bestK)
-}
-
-/** Estimated width (dp) of everything left of the camera gap in compact
- *  (left dynamic cells + pinned cells), for anchoring the window. */
-fun compactLeftEstDp(selected: List<IslandItem>): Float {
-    val (leftDyn, _) = compactSplit(selected)
-    val pinned = selected.filter { it.pinned }.flatMap { it.compact }
-    return (leftDyn + pinned).fold(0f) { acc, c -> acc + c.estimatedWidthDp() }
+    val leftDyn = dynCells.take(bestK)
+    val rightDyn = dynCells.drop(bestK)
+    val leftEst = pinnedEst + leftDyn.fold(0f) { acc, c -> acc + c.estimatedWidthDp() }
+    val rightEst = rightDyn.fold(0f) { acc, c -> acc + c.estimatedWidthDp() }
+    return CompactLayout(
+        leftDyn = leftDyn,
+        rightDyn = rightDyn,
+        leftEstDp = leftEst,
+        rightEstDp = rightEst,
+        leadSpacerDp = maxOf(0f, rightEst - leftEst),
+        trailSpacerDp = maxOf(0f, leftEst - rightEst),
+        symmetricWidthDp = 2f * maxOf(leftEst, rightEst) + 20f + camWidthDp
+    )
 }
 
 /** Width budget (dp) for compact cell content: screen minus window
@@ -266,7 +282,7 @@ class IslandWindowHost(
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
-            x = xForStage(controller.stage.value, widthPx, s)
+            x = xForWidth(widthPx, s)
             y = yForSpec(s, compactHeightPx(s))
         }
         layoutParams = params
@@ -292,9 +308,9 @@ class IslandWindowHost(
                                 onLongPress = {
                                     controller.topOpenableItem()?.let { openItemTarget(it) }
                                 },
-                                onTap = {
+                                onTap = { offset ->
                                     controller.touchActivity()
-                                    controller.expandFocusedOrTop()
+                                    handlePillTap(offset.x)
                                 }
                             )
                         }
@@ -376,7 +392,7 @@ class IslandWindowHost(
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
-            x = xForStage(controller.stage.value, widthPx, s)
+            x = xForWidth(widthPx, s)
             y = yForSpec(s, compactHeightPx(s))
         }
         touchView = tView
@@ -480,22 +496,6 @@ class IslandWindowHost(
         return centered.coerceIn(0, max(0, s.screenWidthPx - widthPx))
     }
 
-    /** Window X for a stage. Compact anchors on the camera (Essentials-
-     *  style): the window is positioned so the internal camera gap —
-     *  after row padding + left-of-gap estimated content — sits centred
-     *  on the cutout, instead of centring the whole window (which let
-     *  the gap drift off-lens whenever left/right widths differed). */
-    private fun xForStage(stage: IslandStage, widthPx: Int, s: IslandSpec): Int {
-        if (stage != IslandStage.Compact) return xForWidth(widthPx, s)
-        val selected = compactSelection(
-            controller.items.value.values, compactBudgetDp(s), settings.compactOrder
-        )
-        val leftEstDp = compactLeftEstDp(selected)
-        val anchored = s.camCenterXPx - (s.dp(leftEstDp + 10f) + s.camWidthPx / 2) +
-            s.dp(settings.camOffsetXDp.toFloat())
-        return anchored.coerceIn(0, max(0, s.screenWidthPx - widthPx))
-    }
-
     private fun widthForStage(stage: IslandStage, s: IslandSpec): Int {
         val items = controller.items.value.values
         val widthDp = when (stage) {
@@ -503,14 +503,15 @@ class IslandWindowHost(
             IslandStage.Compact -> {
                 val selected = compactSelection(items, compactBudgetDp(s), settings.compactOrder)
                 val cells = selected.sumOf { it.compact.size.coerceAtLeast(1) }
-                // Width follows actual content (estimated from cell text):
-                // the old fixed 58dp/cell slot minimum left a big empty
-                // indent beside the clock. The cell-width setting now
-                // widens/narrows around the content width (58 = neutral).
-                val contentDp = s.camWidthDp + 56f + selected.flatMap { it.compact }
+                // Symmetric width: both pill sides mirror around the
+                // centred camera (lead/trail spacers in the row absorb
+                // the imbalance); the cell-width setting widens beyond.
+                val layout = compactLayout(selected, s.camWidthDp)
+                val contentMinDp = s.camWidthDp + 20f + selected.flatMap { it.compact }
                     .fold(0f) { acc, cell -> acc + cell.estimatedWidthDp() }
-                val widthDp = contentDp + cells * (settings.compactCellDp.toFloat() - 58f)
-                widthDp.coerceAtLeast(contentDp - 40f)
+                val widthDp = layout.symmetricWidthDp +
+                    cells * (settings.compactCellDp.toFloat() - 58f)
+                widthDp.coerceAtLeast(contentMinDp)
                     .coerceAtMost(s.screenWidthPx / s.density - 16f)
             }
             IslandStage.Line -> min(360f, s.screenWidthPx / s.density - 24f)
@@ -527,7 +528,7 @@ class IslandWindowHost(
         val params = layoutParams ?: return
         val widthPx = widthForStage(stage, s)
         params.width = widthPx
-        params.x = xForStage(stage, widthPx, s)
+        params.x = xForWidth(widthPx, s)
         params.y = yForSpec(s, compactHeightPx(s))
         view.visibility = if (stage == IslandStage.Hidden) View.GONE else View.VISIBLE
         runCatching { windowManager.updateViewLayout(view, params) }
@@ -645,6 +646,68 @@ class IslandWindowHost(
     private companion object {
         const val CAPSULE_DURATION_MS = 4_500L
         const val MAX_QUEUED_CAPSULES = 5
+    }
+
+    /** Compact taps hit the tapped cell's item directly (tap 🗓 to open
+     *  Today's list, tap ☀️ for weather, …); taps on the camera gap,
+     *  padding, or outside Compact fall back to the top item. Segment
+     *  boundaries use the same estimates as the symmetric layout. */
+    private fun handlePillTap(xPx: Float) {
+        if (controller.stage.value != IslandStage.Compact) {
+            controller.expandFocusedOrTop()
+            return
+        }
+        val s = spec.value
+        val selected = compactSelection(
+            controller.items.value.values, compactBudgetDp(s), settings.compactOrder
+        )
+        if (selected.isEmpty()) return
+        val layout = compactLayout(selected, s.camWidthDp)
+        val xDp = xPx / s.density
+        val pinnedItems = selected.filter { it.pinned }
+        val dynItems = selected.filter { !it.pinned }
+        val dynPairs = dynItems.flatMap { item -> item.compact.map { item to it } }
+        val pinnedPairs = pinnedItems.flatMap { item -> item.compact.map { item to it } }
+        val leftPairs = dynPairs.take(layout.leftDyn.size)
+        val rightPairs = dynPairs.drop(layout.leftDyn.size)
+        val renderPairs = leftPairs + pinnedPairs + rightPairs
+        val gapAfter = leftPairs.size + pinnedPairs.size
+        // Nearest estimated cell centre wins (robust to estimate drift);
+        // taps inside the camera gap fall back to the top item.
+        var cursor = 10f + layout.leadSpacerDp
+        var hit: IslandItem? = null
+        var bestDist = Float.MAX_VALUE
+        var gapLeft = -1f
+        var gapRight = -1f
+        renderPairs.forEachIndexed { idx, (item, cell) ->
+            if (idx == gapAfter) {
+                gapLeft = cursor
+                cursor += s.camWidthDp
+                gapRight = cursor
+            }
+            val w = cell.estimatedWidthDp()
+            val centre = cursor + w / 2f
+            val dist = if (xDp < centre) centre - xDp else xDp - centre
+            if (dist < bestDist) {
+                bestDist = dist
+                hit = item
+            }
+            cursor += w
+        }
+        val target = if (xDp >= gapLeft && xDp < gapRight) null else hit
+        if (target == null) {
+            controller.expandFocusedOrTop()
+            return
+        }
+        val fullKey = controller.items.value.entries
+            .firstOrNull { it.value === target }?.key
+        if (target.expanded != null && fullKey != null) {
+            controller.expand(fullKey)
+        } else if (target.onOpen != null || target.sourcePackage != null) {
+            openItemTarget(target)
+        } else {
+            controller.expandFocusedOrTop()
+        }
     }
 
     private fun openItemTarget(item: IslandItem) {

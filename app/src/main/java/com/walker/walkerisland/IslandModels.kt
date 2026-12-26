@@ -39,12 +39,12 @@ data class CompactCell(
 )
 
 /** Rough intrinsic width estimate (dp) used for compact budget/window
- *  sizing and anchoring the pill on the camera: icon slot + spacer +
- *  ~8.5dp per text char (digit-heavy cells measure wider) + padding. */
+ *  sizing, symmetric layout, and tap hit-mapping: icon slot + spacer +
+ *  ~8dp per text char + cell padding. */
 fun CompactCell.estimatedWidthDp(): Float {
-    val iconDp = if (iconBitmap != null || !iconText.isNullOrBlank()) 24f else 0f
+    val iconDp = if (iconBitmap != null || !iconText.isNullOrBlank()) 20f else 0f
     val spacerDp = if (iconDp > 0f && !text.isNullOrBlank()) 5f else 0f
-    return iconDp + spacerDp + (text?.length ?: 0) * 8.5f + 10f
+    return iconDp + spacerDp + (text?.length ?: 0) * 8f + 10f
 }
 
 /** A transient notification shown in the lower capsule window (below the

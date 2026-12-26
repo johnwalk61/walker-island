@@ -235,20 +235,22 @@ private fun CompactRow(
     val camWidthDp = spec.camWidthDp
     val selected = compactSelection(items, compactBudgetDp(spec), order)
     val pinnedCells = selected.filter { it.pinned }.flatMap { it.compact }
-    // Dynamic cells split across both sides of the camera gap (shared
-    // split with the host, which anchors the window on the cutout so
-    // the gap stays aligned regardless of left/right imbalance).
-    val (leftDyn, rightDyn) = compactSplit(selected)
+    // Symmetric sides around the centred camera: dynamic cells split
+    // across both sides of the gap; lead/trail spacers mirror the
+    // narrower side so both pill halves have the same width.
+    val layout = compactLayout(selected, camWidthDp)
     Row(
         Modifier.fillMaxWidth().height(height).padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Cells keep intrinsic width, anchored at the camera by the host
-        // window position; window slack trails after the right cells.
-        leftDyn.forEach { CompactCellView(it) }
+        if (layout.leadSpacerDp > 0f) Spacer(Modifier.width(layout.leadSpacerDp.dp))
+        layout.leftDyn.forEach { CompactCellView(it) }
         pinnedCells.forEach { CompactCellView(it) }
         Spacer(Modifier.width(camWidthDp.dp))
-        rightDyn.forEach { CompactCellView(it) }
+        layout.rightDyn.forEach { CompactCellView(it) }
+        if (layout.trailSpacerDp > 0f) Spacer(Modifier.width(layout.trailSpacerDp.dp))
+        // Absorbs any extra window width (cell-width setting delta).
+        Spacer(Modifier.weight(1f))
     }
 }
 
