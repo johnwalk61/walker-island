@@ -706,8 +706,12 @@ class IslandWindowHost(
             val s0 = spec.value
             val relCentreDp = (s0.camCenterXPx - (touchParams?.x ?: 0)) / s0.density.toFloat()
             val dx = xPx / s0.density - relCentreDp
+            android.util.Log.d(
+                "WalkerIsland",
+                "pill tap stage=${controller.stage.value} xPx=$xPx dx=$dx"
+            )
             if (dx > -20f && dx < 20f) {
-                controller.expandFocusedOrTop()
+                controller.expandTopForHoleTap()
                 return
             }
         }
@@ -750,7 +754,7 @@ class IslandWindowHost(
         }
         val target = if (xDp >= gapLeft && xDp < gapRight) null else hit
         if (target == null) {
-            controller.expandFocusedOrTop()
+            controller.expandTopForHoleTap()
             return
         }
         val fullKey = controller.items.value.entries

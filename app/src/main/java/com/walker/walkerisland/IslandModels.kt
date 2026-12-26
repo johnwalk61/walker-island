@@ -233,6 +233,20 @@ class IslandController(private val scope: CoroutineScope = CoroutineScope(Superv
         expand(target)
     }
 
+    /** Camera-hole/gap tap target: the old top-item pop-up, explicitly
+     *  ignoring any focused item (which could be the clock from a peek)
+     *  and the user's compact order (which may rank the clock first):
+     *  built-in priority among non-pinned expanded items, pinned as
+     *  fallback — exactly the pre-order tap behaviour. */
+    fun expandTopForHoleTap() {
+        val withExpanded = _items.value.entries.filter { it.value.expanded != null }
+        val target = withExpanded.filter { !it.value.pinned }
+            .minByOrNull { it.value.effectivePriority }?.key
+            ?: withExpanded.minByOrNull { it.value.effectivePriority }?.key
+            ?: return
+        expand(target)
+    }
+
     /** Top item a long-press should open (non-pinned first, by effective
      *  priority): items with an explicit onOpen or a source package. */
     fun topOpenableItem(): IslandItem? {
