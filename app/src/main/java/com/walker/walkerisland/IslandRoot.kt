@@ -4,7 +4,9 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -23,11 +25,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -42,6 +46,7 @@ fun IslandRoot(
     spec: StateFlow<IslandSpec>,
     compactHeightDp: StateFlow<Int>,
     opacityPct: StateFlow<Int>,
+    compactOrder: StateFlow<List<String>?>,
     onOpenItem: (IslandItem) -> Unit
 ) {
     val stage by controller.stage.collectAsState()
@@ -50,9 +55,15 @@ fun IslandRoot(
     val islandSpec by spec.collectAsState()
     val customHeightDp by compactHeightDp.collectAsState()
     val opacity by opacityPct.collectAsState()
+    val order by compactOrder.collectAsState()
+
+    val hostContext = LocalContext.current
+    val audioManager = remember(hostContext) {
+        hostContext.getSystemService(android.media.AudioManager::class.java)
+    }
 
     val focused = focusedKey?.let { items[it] }
-        ?: items.values.minByOrNull { it.priority }
+        ?: items.values.minByOrNull { it.effectivePriority }
     val corner by animateDpAsState(
         targetValue = if (stage == IslandStage.Expanded) 28.dp else 24.dp,
         animationSpec = spring(dampingRatio = 0.82f, stiffness = 300f),
@@ -74,15 +85,27 @@ fun IslandRoot(
                 Color.Black.copy(alpha = (opacity.coerceIn(0, 100) / 100f)),
                 RoundedCornerShape(corner)
             )
-            .pointerInput(stage, focusedKey) {
-                detectTapGestures {
-                    controller.touchActivity()
-                    when (stage) {
-                        IslandStage.Compact, IslandStage.Line -> controller.expandFocusedOrTop()
-                        IslandStage.Expanded -> controller.collapse()
-                        else -> Unit
+            .pointerInput(stage, focusedKey, items) {
+                detectTapGestures(
+                    onLongPress = {
+                        val candidates = items.values.filter {
+                            it.onOpen != null || it.sourcePackage != null
+                        }
+                        val target = candidates.filter { !it.pinned }
+                            .minByOrNull { it.effectivePriority }
+                            ?: candidates.minByOrNull { it.effectivePriority }
+                            ?: focused
+                        target?.let(onOpenItem)
+                    },
+                    onTap = {
+                        controller.touchActivity()
+                        when (stage) {
+                            IslandStage.Compact, IslandStage.Line -> controller.expandFocusedOrTop()
+                            IslandStage.Expanded -> controller.collapse()
+                            else -> Unit
+                        }
                     }
-                }
+                )
             }
             .pointerInput(stage, focusedKey) {
                 var totalDrag = 0f
@@ -102,13 +125,60 @@ fun IslandRoot(
                     }
                 )
             }
+            // Compact horizontal slide (Essentials-style): volume steps
+            // while sliding, or track skip on release when media is live.
+            .pointerInput(stage) {
+                if (stage == IslandStage.Compact) {
+                    var totalSlide = 0f
+                    var stepped = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { totalSlide = 0f; stepped = 0f },
+                        onHorizontalDrag = { change, amount ->
+                            totalSlide += amount
+                            change.consume()
+                            if (!MediaControlBus.hasMedia) {
+                                stepped += amount
+                                while (stepped > 70f) {
+                                    runCatching {
+                                        audioManager?.adjustStreamVolume(
+                                            android.media.AudioManager.STREAM_MUSIC,
+                                            android.media.AudioManager.ADJUST_RAISE,
+                                            android.media.AudioManager.FLAG_SHOW_UI
+                                        )
+                                    }
+                                    stepped -= 70f
+                                }
+                                while (stepped < -70f) {
+                                    runCatching {
+                                        audioManager?.adjustStreamVolume(
+                                            android.media.AudioManager.STREAM_MUSIC,
+                                            android.media.AudioManager.ADJUST_LOWER,
+                                            android.media.AudioManager.FLAG_SHOW_UI
+                                        )
+                                    }
+                                    stepped += 70f
+                                }
+                            }
+                        },
+                        onDragEnd = {
+                            controller.touchActivity()
+                            if (MediaControlBus.hasMedia) {
+                                when {
+                                    totalSlide > 60f -> MediaControlBus.skipNext?.invoke()
+                                    totalSlide < -60f -> MediaControlBus.skipPrevious?.invoke()
+                                }
+                            }
+                        }
+                    )
+                }
+            }
     ) {
         when (stage) {
             IslandStage.Hidden -> {
                 Spacer(Modifier.height(compactHeight))
             }
             IslandStage.Compact -> {
-                CompactRow(items.values, islandSpec, compactHeight)
+                CompactRow(items.values, islandSpec, compactHeight, order)
             }
             IslandStage.Line -> {
                 focused?.let { item ->
@@ -156,22 +226,29 @@ fun IslandRoot(
 }
 
 @Composable
-private fun CompactRow(items: Collection<IslandItem>, spec: IslandSpec, height: androidx.compose.ui.unit.Dp) {
+private fun CompactRow(
+    items: Collection<IslandItem>,
+    spec: IslandSpec,
+    height: androidx.compose.ui.unit.Dp,
+    order: List<String>?
+) {
     val camWidthDp = spec.camWidthDp
-    val selected = compactSelection(items, compactBudgetDp(spec))
+    val selected = compactSelection(items, compactBudgetDp(spec), order)
     val pinnedCells = selected.filter { it.pinned }.flatMap { it.compact }
-    val dynamicCells = selected.filter { !it.pinned }.flatMap { it.compact }
+    // Dynamic cells split across both sides of the camera gap (shared
+    // split with the host, which anchors the window on the cutout so
+    // the gap stays aligned regardless of left/right imbalance).
+    val (leftDyn, rightDyn) = compactSplit(selected)
     Row(
         Modifier.fillMaxWidth().height(height).padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Cells keep intrinsic width: compact selection is width-budgeted
-        // (compactSelection/compactBudgetDp) so admitted cells fit the
-        // window; the weight spacer absorbs slack around the camera.
+        // Cells keep intrinsic width, anchored at the camera by the host
+        // window position; window slack trails after the right cells.
+        leftDyn.forEach { CompactCellView(it) }
         pinnedCells.forEach { CompactCellView(it) }
-        Spacer(Modifier.weight(1f))
         Spacer(Modifier.width(camWidthDp.dp))
-        dynamicCells.forEach { CompactCellView(it) }
+        rightDyn.forEach { CompactCellView(it) }
     }
 }
 
@@ -195,8 +272,7 @@ private fun LineRow(item: IslandItem, camWidthDp: Float, height: androidx.compos
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.weight(1f).basicMarquee()
         )
         Spacer(Modifier.width(camWidthDp.dp))
         if (!line?.end.isNullOrBlank()) {
@@ -246,10 +322,13 @@ private fun CompactCellView(cell: CompactCell) {
 fun NotificationCapsuleContent(
     state: StateFlow<CapsuleNotification?>,
     opacityPct: StateFlow<Int>,
+    stylePct: StateFlow<Int>,
     onTap: () -> Unit
 ) {
     val capsule by state.collectAsState()
     val opacity by opacityPct.collectAsState()
+    // 0 = Full, 1 = Condensed (no body text), 2 = Minimal (icon only)
+    val style by stylePct.collectAsState()
     val c = capsule ?: return
     Column(
         Modifier
@@ -267,28 +346,40 @@ fun NotificationCapsuleContent(
             } else if (!c.iconText.isNullOrBlank()) {
                 Text(c.iconText!!, fontSize = 18.sp(), color = Color.White)
             }
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    c.title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (c.text.isNotBlank()) {
+            if (style != 2) {
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
                     Text(
-                        c.text,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFB0B0B0),
+                        c.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (c.text.isNotBlank() && style == 0) {
+                        Text(
+                            c.text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFB0B0B0),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    c.otpCode?.let { code ->
+                        Text(
+                            "🔢 Code $code — tap to copy",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFFFCA28),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
-        if (c.todayEvents.isNotEmpty()) {
+        if (style != 2 && c.todayEvents.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             Box(
                 Modifier.fillMaxWidth().height(1.dp)

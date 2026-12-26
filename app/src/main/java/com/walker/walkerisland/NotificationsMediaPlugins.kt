@@ -81,15 +81,46 @@ fun loadTodayCalendars(context: Context): List<TodayCalendarOption> {
     }.getOrDefault(emptyList())
 }
 
-/** Today's upcoming calendar events for the capsule popup: timed events
- *  starting from now, plus all-day events, formatted "h:mm a Title".
+/** One upcoming calendar event for today. */
+data class TodayEvent(val beginMs: Long, val title: String, val allDay: Boolean) {
+    fun displayLabel(): String =
+        if (allDay) "All day $title"
+        else "${SimpleDateFormat("h:mm a", Locale.getDefault()).format(java.util.Date(beginMs))} $title"
+}
+
+private val OTP_REGEX = Regex("(?<!\\d)(\\d{4,8})(?!\\d)")
+
+/** First plausible one-time code in the texts (6-digit preferred). */
+private fun extractOtpCode(vararg texts: String?): String? {
+    val matches = texts.filterNotNull()
+        .flatMap { OTP_REGEX.findAll(it).map { m -> m.groupValues[1] } }
+    return matches.firstOrNull { it.length == 6 } ?: matches.firstOrNull()
+}
+
+/** Live media transport hooks for compact horizontal slide gestures. */
+object MediaControlBus {
+    @Volatile var hasMedia: Boolean = false
+    @Volatile var skipNext: (() -> Unit)? = null
+    @Volatile var skipPrevious: (() -> Unit)? = null
+    fun reset() {
+        hasMedia = false
+        skipNext = null
+        skipPrevious = null
+    }
+}
+
+/** Today's upcoming calendar events (capsule popup + calendar island
+ *  item): timed events starting from now, plus all-day events.
  *  Empty without the READ_CALENDAR grant; cached for 5 minutes. */
-private object TodayEvents {
+internal object TodayEvents {
     @Volatile private var cachedAtMs = 0L
-    @Volatile private var cachedLines: List<String> = emptyList()
+    @Volatile private var cachedEvents: List<TodayEvent> = emptyList()
     @Volatile private var cachedSelection: String? = null
 
-    fun upcomingTodayLines(context: Context): List<String> {
+    fun upcomingTodayLines(context: Context): List<String> =
+        upcomingTodayEvents(context).map { it.displayLabel() }
+
+    fun upcomingTodayEvents(context: Context): List<TodayEvent> {
         if (androidx.core.content.ContextCompat.checkSelfPermission(
                 context, android.Manifest.permission.READ_CALENDAR
             ) != android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -101,8 +132,8 @@ private object TodayEvents {
         val now = System.currentTimeMillis()
         if (cachedAtMs > 0 && cachedSelection == selectionSig &&
             now - cachedAtMs < 5 * 60_000L
-        ) return cachedLines
-        val lines = runCatching {
+        ) return cachedEvents
+        val events = runCatching {
             val cal = java.util.Calendar.getInstance().apply {
                 set(java.util.Calendar.HOUR_OF_DAY, 0)
                 set(java.util.Calendar.MINUTE, 0)
@@ -120,8 +151,7 @@ private object TodayEvents {
                 android.provider.CalendarContract.Instances.ALL_DAY,
                 android.provider.CalendarContract.Instances.CALENDAR_ID
             )
-            val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
-            val out = mutableListOf<String>()
+            val out = mutableListOf<TodayEvent>()
             context.contentResolver.query(
                 uri, proj, null, null,
                 "${android.provider.CalendarContract.Instances.BEGIN} ASC"
@@ -132,17 +162,19 @@ private object TodayEvents {
                     val begin = cursor.getLong(1)
                     val allDay = cursor.getInt(2) != 0
                     if (!allDay && begin < now) continue // upcoming only
-                    val whenText = if (allDay) "All day" else fmt.format(java.util.Date(begin))
-                    out += "$whenText $title"
+                    out += TodayEvent(beginMs = begin, title = title, allDay = allDay)
                 }
             }
             out
         }.getOrDefault(emptyList())
-        android.util.Log.d("WalkerIsland", "capsule upcoming today events (calendars=$selectionSig): $lines")
-        cachedLines = lines
+        android.util.Log.d(
+            "WalkerIsland",
+            "capsule upcoming today events (calendars=$selectionSig): ${events.map { it.displayLabel() }}"
+        )
+        cachedEvents = events
         cachedSelection = selectionSig
         cachedAtMs = now
-        return lines
+        return events
     }
 }
 
@@ -248,6 +280,18 @@ class NotificationsPlugin(
         val actions = n.actions?.toList().orEmpty()
             .filter { it.remoteInputs.isNullOrEmpty() }
             .take(3)
+        val otpCode = extractOtpCode(title, text)
+        val copyOtp: () -> Unit = {
+            if (otpCode != null) {
+                runCatching {
+                    val cm = c.context.getSystemService(android.content.ClipboardManager::class.java)
+                    cm?.setPrimaryClip(
+                        android.content.ClipData.newPlainText("Verification code", otpCode)
+                    )
+                    android.util.Log.d("WalkerIsland", "OTP copied to clipboard")
+                }
+            }
+        }
         // Capsule mode: fresh non-call notifications appear in the lower
         // capsule for a few seconds and disappear — no permanent compact
         // item, and pre-existing shade notifications don't capsule on
@@ -263,7 +307,11 @@ class NotificationsPlugin(
                         title = title,
                         text = text,
                         todayEvents = TodayEvents.upcomingTodayLines(c.context),
-                        onTap = { runCatching { n.contentIntent?.send() } }
+                        otpCode = otpCode,
+                        onTap = {
+                            if (otpCode != null) copyOtp()
+                            else runCatching { n.contentIntent?.send() }
+                        }
                     )
                 )
             }
@@ -293,6 +341,8 @@ class NotificationsPlugin(
                         title = title,
                         text = text,
                         timeMs = sbn.postTime,
+                        otpCode = otpCode,
+                        onCopyCode = copyOtp,
                         actions = actions.map { it.title?.toString() to it },
                         onOpen = {
                             runCatching { n.contentIntent?.send() }
@@ -325,7 +375,9 @@ private fun NotificationExpanded(
     timeMs: Long,
     actions: List<Pair<String?, Notification.Action>>,
     onOpen: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    otpCode: String? = null,
+    onCopyCode: () -> Unit = {}
 ) {
     Column {
         Text(
@@ -356,6 +408,9 @@ private fun NotificationExpanded(
                         runCatching { action.actionIntent?.send() }
                     }) { Text(label) }
                 }
+            }
+            if (otpCode != null) {
+                TextButton(onClick = onCopyCode) { Text("Copy code") }
             }
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onDismiss) { Text("Dismiss") }
@@ -391,6 +446,7 @@ class MediaPlugin(
         unregisterSessions()
         controller?.unregisterCallback(controllerCallback)
         controller = null
+        MediaControlBus.reset()
         ctx = null
     }
 
@@ -398,6 +454,7 @@ class MediaPlugin(
         val c = ctx ?: return
         if (!settings.showMedia) {
             c.clear("media")
+            MediaControlBus.reset()
             return
         }
         val listener = listenerProvider()
@@ -409,6 +466,7 @@ class MediaPlugin(
         } ?: sessions.firstOrNull()
         if (active == null) {
             c.clear("media")
+            MediaControlBus.reset()
             return
         }
         if (controller !== active) {
@@ -427,6 +485,11 @@ class MediaPlugin(
         val playing = state == PlaybackState.STATE_PLAYING
         val pkg = active.packageName
         val controls = active.transportControls
+        // Slide gestures treat only *playing* media as live (a paused
+        // session shouldn't swallow volume slides as track skips).
+        MediaControlBus.hasMedia = playing
+        MediaControlBus.skipNext = { runCatching { controls.skipToNext() } }
+        MediaControlBus.skipPrevious = { runCatching { controls.skipToPrevious() } }
         c.publish(
             IslandItem(
                 key = "media",

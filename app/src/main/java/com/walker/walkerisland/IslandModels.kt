@@ -15,16 +15,18 @@ import kotlinx.coroutines.launch
 
 enum class IslandStage { Hidden, Compact, Line, Expanded }
 
-/** Lower wins. Pinned time/battery sit next to the camera first. */
+/** Lower wins. Pinned time/battery sit next to the camera first.
+ *  Overrides (Essentials-style) rank just after the pinned pair. */
 object IslandPriority {
     const val PINNED_TIME = 0
     const val PINNED_BATTERY = 1
-    const val CALL = 2
-    const val NOTIFICATION = 3
-    const val WEATHER = 4
-    const val MEDIA = 5
-    const val CONNECTIVITY = 6
-    const val TORCH = 7
+    const val CALENDAR_OVERRIDE = 2
+    const val CALL = 3
+    const val NOTIFICATION = 4
+    const val WEATHER = 5
+    const val MEDIA = 6
+    const val CONNECTIVITY = 7
+    const val TORCH = 8
     const val DEFAULT = 10
 }
 
@@ -37,11 +39,12 @@ data class CompactCell(
 )
 
 /** Rough intrinsic width estimate (dp) used for compact budget/window
- *  sizing: icon slot + spacer + ~7dp per text char + cell padding. */
+ *  sizing and anchoring the pill on the camera: icon slot + spacer +
+ *  ~8.5dp per text char (digit-heavy cells measure wider) + padding. */
 fun CompactCell.estimatedWidthDp(): Float {
-    val iconDp = if (iconBitmap != null || !iconText.isNullOrBlank()) 23f else 0f
+    val iconDp = if (iconBitmap != null || !iconText.isNullOrBlank()) 24f else 0f
     val spacerDp = if (iconDp > 0f && !text.isNullOrBlank()) 5f else 0f
-    return iconDp + spacerDp + (text?.length ?: 0) * 7f + 10f
+    return iconDp + spacerDp + (text?.length ?: 0) * 8.5f + 10f
 }
 
 /** A transient notification shown in the lower capsule window (below the
@@ -56,7 +59,23 @@ data class CapsuleNotification(
     val text: String = "",
     /** Upcoming events for today ("h:mm a Title"), shown under the notification. */
     val todayEvents: List<String> = emptyList(),
+    /** One-time code detected in the notification, if any (tap copies it). */
+    val otpCode: String? = null,
     val onTap: () -> Unit = {}
+)
+
+/** Compact category of an item, for user-orderable compact priority
+ *  (notification items are keyed per-notification). */
+fun IslandItem.compactCategory(): String = when {
+    key.startsWith("notif/") -> "notifications"
+    else -> key
+}
+
+/** Built-in compact order (most important first), mirroring the
+ *  IslandPriority constants; the setup screen lets users re-order. */
+val DEFAULT_COMPACT_ORDER = listOf(
+    "time", "battery", "house", "notifications", "weather",
+    "media", "connectivity", "hotspot", "torch", "calendar", "alarm"
 )
 
 /** The single-line peek layout: icon, start text, camera gap, end text. */
@@ -78,6 +97,9 @@ class ExpandedContent(val composable: @Composable (IslandExpandedScope) -> Unit)
 data class IslandItem(
     val key: String,
     val priority: Int = IslandPriority.DEFAULT,
+    /** State-driven priority replacing [priority] while set (e.g. a
+     *  calendar event starting within 15 minutes). */
+    val priorityOverride: Int? = null,
     val pinned: Boolean = false,
     val compact: List<CompactCell> = emptyList(),
     val line: LineContent? = null,
@@ -87,7 +109,9 @@ data class IslandItem(
     val onDismiss: (() -> Unit)? = null,
     val peekOnPublish: Boolean = false,
     val sourcePackage: String? = null
-)
+) {
+    val effectivePriority: Int get() = priorityOverride ?: priority
+}
 
 /** What plugins receive: app context, a scope cancelled on stop, and publish(). */
 class PluginContext(
@@ -122,6 +146,21 @@ class IslandController(private val scope: CoroutineScope = CoroutineScope(Superv
 
     @Volatile var suppressed: Boolean = false
         private set
+
+    /** User compact order (most important first), mirrored from settings;
+     *  null = built-in priorities. Governs tap-to-expand/long-press
+     *  targets so the user's top item is what a tap opens. */
+    @Volatile var compactOrder: List<String>? = null
+
+    private fun rankOf(item: IslandItem): Int {
+        val order = compactOrder
+        val primary = if (order == null) item.effectivePriority else {
+            val idx = order.indexOf(item.compactCategory())
+            if (idx >= 0) idx else order.size
+        }
+        // Packed lexicographic rank: primary tier, then built-in priority.
+        return primary * 1000 + item.effectivePriority
+    }
 
     private var peekJob: Job? = null
     private var collapseJob: Job? = null
@@ -179,10 +218,26 @@ class IslandController(private val scope: CoroutineScope = CoroutineScope(Superv
         // charging battery, which un-pins for exactly this) as fallback.
         val withExpanded = _items.value.entries.filter { it.value.expanded != null }
         val target = _focusedKey.value?.takeIf { _items.value[it]?.expanded != null }
-            ?: withExpanded.filter { !it.value.pinned }.minByOrNull { it.value.priority }?.key
-            ?: withExpanded.minByOrNull { it.value.priority }?.key
+            ?: if (compactOrder != null) {
+                // Explicit user order governs tap expansion across all
+                // items (including pinned battery if ranked first).
+                withExpanded.minByOrNull { rankOf(it.value) }?.key
+            } else {
+                withExpanded.filter { !it.value.pinned }.minByOrNull { rankOf(it.value) }?.key
+                    ?: withExpanded.minByOrNull { rankOf(it.value) }?.key
+            }
             ?: return
         expand(target)
+    }
+
+    /** Top item a long-press should open (non-pinned first, by effective
+     *  priority): items with an explicit onOpen or a source package. */
+    fun topOpenableItem(): IslandItem? {
+        val candidates = _items.value.values.filter {
+            it.onOpen != null || it.sourcePackage != null
+        }
+        return candidates.filter { !it.pinned }.minByOrNull { rankOf(it) }
+            ?: candidates.minByOrNull { rankOf(it) }
     }
 
     fun collapse() {
@@ -271,6 +326,34 @@ class IslandSettings(context: Context) {
             val editor = prefs.edit()
             if (v == null) editor.remove("today_calendar_ids")
             else editor.putString("today_calendar_ids", v.joinToString(","))
+            editor.apply()
+        }
+    /** Capsule peek style: 0 = Full, 1 = Condensed (no body text),
+     *  2 = Minimal (icon only). */
+    var capsuleStyle: Int
+        get() = prefs.getInt("capsule_style", 0)
+        set(v) = prefs.edit().putInt("capsule_style", v).apply()
+    /** Suppress the system heads-up popup so only our capsule shows.
+     *  Needs WRITE_SECURE_SETTINGS granted (adb pm grant). */
+    var suppressSystemHeadsUp: Boolean
+        get() = prefs.getBoolean("suppress_system_heads_up", false)
+        set(v) = prefs.edit().putBoolean("suppress_system_heads_up", v).apply()
+    var showCalendar: Boolean
+        get() = prefs.getBoolean("show_calendar", true)
+        set(v) = prefs.edit().putBoolean("show_calendar", v).apply()
+    var showAlarm: Boolean
+        get() = prefs.getBoolean("show_alarm", true)
+        set(v) = prefs.edit().putBoolean("show_alarm", v).apply()
+    /** User-ordered compact categories, most important first; null =
+     *  built-in order (DEFAULT_COMPACT_ORDER). When space is tight,
+     *  lower items drop out of compact first. */
+    var compactOrder: List<String>?
+        get() = prefs.getString("compact_order", null)
+            ?.split(',')?.filter { it.isNotBlank() }
+        set(v) {
+            val editor = prefs.edit()
+            if (v == null) editor.remove("compact_order")
+            else editor.putString("compact_order", v.joinToString(","))
             editor.apply()
         }
     var showMedia: Boolean

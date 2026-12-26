@@ -120,8 +120,10 @@ class TimeBatteryPlugin(private val settings: IslandSettings) : IslandPlugin {
                 pinned = true,
                 // One combined cell: pinned items must leave compact slots
                 // for dynamic content (weather/notifications/media).
+                // No clock icon in compact: the value alone reads clearly
+                // and saves width at the cutout.
                 compact = listOf(
-                    CompactCell("time.cell", iconText = "🕐", text = clockText())
+                    CompactCell("time.cell", text = clockText())
                 ),
                 line = LineContent(iconText = "🕐", start = clockText(), end = dateText()),
                 onOpen = null
@@ -169,12 +171,15 @@ class TimeBatteryPlugin(private val settings: IslandSettings) : IslandPlugin {
             IslandItem(
                 key = "battery",
                 priority = IslandPriority.PINNED_BATTERY,
-                // While charging the battery un-pins so a tap on the pill
-                // expands it (top non-pinned candidate by priority);
-                // discharging it stays a pinned compact fixture.
-                pinned = !charging,
+                // Battery stays pinned even while charging: un-pinning
+                // made every tap land on the battery popup and steal
+                // expansion from house/calendar/weather. With an explicit
+                // user compact order ranking battery first, tap-to-expand
+                // still reaches it (see IslandController.rankOf).
+                pinned = true,
+                // No battery icon in compact either: just the percentage.
                 compact = listOf(
-                    CompactCell("battery.cell", iconText = icon, text = "$pct%")
+                    CompactCell("battery.cell", text = "$pct%")
                 ),
                 line = LineContent(iconText = icon, start = "Battery", end = "$pct%" + if (charging) " · charging" else ""),
                 expanded = ExpandedContent {
@@ -278,6 +283,85 @@ class TorchPlugin(private val settings: IslandSettings) : IslandPlugin {
                     val currentlyOn = torchStates[id] == true
                     runCatching { cm?.setTorchMode(id, !currentlyOn) }
                 }
+            )
+        )
+    }
+}
+
+/** Next scheduled alarm (AlarmManager.getNextAlarmClock): compact
+ *  ⏰ time cell, expanded shows the alarm label and time. */
+class AlarmPlugin(private val settings: IslandSettings) : IslandPlugin {
+    override val id = "alarm"
+    private var ctx: PluginContext? = null
+
+    override fun onStart(ctx: PluginContext) {
+        this.ctx = ctx
+        ctx.scope.launch {
+            while (true) {
+                publishAlarm()
+                delay(30_000L)
+            }
+        }
+    }
+
+    override fun onStop() {
+        ctx = null
+    }
+
+    override fun refresh() {
+        ctx?.scope?.launch { publishAlarm() }
+    }
+
+    private fun publishAlarm() {
+        val c = ctx ?: return
+        if (!settings.showAlarm) {
+            c.clear("alarm")
+            return
+        }
+        val info = runCatching {
+            c.context.getSystemService(android.app.AlarmManager::class.java)?.nextAlarmClock
+        }.getOrNull() ?: run {
+            c.clear("alarm")
+            return
+        }
+        val trigger = info.triggerTime
+        if (trigger <= 0) {
+            c.clear("alarm")
+            return
+        }
+        val timeLabel = SimpleDateFormat("h:mm a", Locale.getDefault())
+            .format(java.util.Date(trigger))
+        // AlarmClockInfo only exposes trigger time + show intent publicly.
+        val label = "Alarm"
+        val pkg = runCatching { info.showIntent?.creatorPackage }
+            .getOrNull()?.takeIf { it.isNotBlank() }
+        c.publish(
+            IslandItem(
+                key = "alarm",
+                priority = IslandPriority.DEFAULT,
+                compact = listOf(
+                    CompactCell("alarm.cell", iconText = "⏰", text = timeLabel)
+                ),
+                line = LineContent(iconText = "⏰", start = label, end = timeLabel),
+                expanded = ExpandedContent {
+                    Column {
+                        Text(
+                            "Next alarm",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
+                        Text(
+                            "$timeLabel — $label",
+                            color = Color(0xFFD6D6D6),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                },
+                onOpen = {
+                    runCatching { info.showIntent?.send() }
+                },
+                sourcePackage = pkg
             )
         )
     }
@@ -569,7 +653,6 @@ class HousePlugin(private val settings: IslandSettings) : IslandPlugin {
         prevAttentionCount = attention.size
 
         val compactIcon = if (attention.isNotEmpty()) "⚠️" else "🏠"
-        val compactText = if (attention.isNotEmpty()) "${attention.size}" else "${homeNames.size}"
         val lineStart = attention.firstOrNull()
             ?: if (homeNames.isNotEmpty()) "Home: ${homeNames.joinToString(", ")}" else "House status"
         val lineEnd = attention.firstOrNull()?.let { "" }
@@ -580,9 +663,11 @@ class HousePlugin(private val settings: IslandSettings) : IslandPlugin {
             IslandItem(
                 key = "house",
                 priority = if (attention.isNotEmpty()) IslandPriority.CALL else 9,
-                compact = listOf(
-                    CompactCell("house.cell", iconText = compactIcon, text = compactText)
-                ),
+                // No compact cell: the ⚠️ attention count squatted a slot
+                // forever (chronic low batteries) and crowded the pill.
+                // House still peeks via Line on new attention and expands
+                // on tap.
+                compact = emptyList(),
                 line = LineContent(iconText = compactIcon, start = lineStart, end = lineEnd),
                 expanded = ExpandedContent {
                     Column {

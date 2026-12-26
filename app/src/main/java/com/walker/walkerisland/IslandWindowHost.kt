@@ -8,6 +8,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
@@ -57,30 +58,83 @@ data class IslandSpec(
     val camHeightDp: Float get() = max(camHeightPx, dp(24f)) / density
 }
 
+/** Hard cap on compact items shown at once (and on total compact
+ *  cells, since items are single-cell today). The width budget below
+ *  can still drop items sooner on narrow screens. */
+const val MAX_COMPACT_ITEMS = 6
+
 /** Compact-stage selection, shared by host (width) and UI (cells):
- *  pinned items first (next to the camera), then by priority, up to
- *  5 cells total, and — when [budgetDp] is given — only while the
- *  estimated content width fits the budget. Items that don't fit are
- *  skipped (later, narrower ones may still fit) so the pill shows fewer
- *  readable cells instead of ellipsizing every cell. The first item is
- *  always admitted. */
-fun compactSelection(items: Collection<IslandItem>, budgetDp: Float = Float.MAX_VALUE): List<IslandItem> {
+ *  pinned items first (next to the camera), then by priority (or the
+ *  user's compact order), up to [MAX_COMPACT_ITEMS] items/cells, and —
+ *  when [budgetDp] is given — only while the estimated content width
+ *  fits the budget. Items that don't fit are skipped (later, narrower
+ *  ones may still fit) so the pill shows fewer readable cells instead
+ *  of ellipsizing every cell. The first item is always admitted. */
+fun compactSelection(
+    items: Collection<IslandItem>,
+    budgetDp: Float = Float.MAX_VALUE,
+    order: List<String>? = null
+): List<IslandItem> {
+    // Pinned tier first (beside the camera), then user order if set
+    // (unlisted categories last), then built-in effective priority.
     val sorted = items.sortedWith(
-        compareBy<IslandItem> { if (it.pinned) 0 else 1 }.thenBy { it.priority }
+        compareBy<IslandItem> { if (it.pinned) 0 else 1 }
+            .thenBy { item ->
+                if (order == null) item.effectivePriority
+                else {
+                    val idx = order.indexOf(item.compactCategory())
+                    if (idx >= 0) idx else order.size
+                }
+            }
+            .thenBy { it.effectivePriority }
     )
     var cells = 0
     var estWidth = 0f
     val out = mutableListOf<IslandItem>()
     for (item in sorted) {
+        if (item.compact.isEmpty()) continue // e.g. house: peek/expand only
         val itemCells = item.compact.size.coerceAtLeast(1)
         val itemEst = item.compact.fold(0f) { acc, c -> acc + c.estimatedWidthDp() }
-        if (out.isNotEmpty() && (cells + itemCells > 5 || estWidth + itemEst > budgetDp)) continue
+        if (out.isNotEmpty() && (out.size + 1 > MAX_COMPACT_ITEMS ||
+                cells + itemCells > MAX_COMPACT_ITEMS || estWidth + itemEst > budgetDp)
+        ) continue
         out += item
         cells += itemCells
         estWidth += itemEst
-        if (cells >= 5) break
+        if (cells >= MAX_COMPACT_ITEMS || out.size >= MAX_COMPACT_ITEMS) break
     }
     return out
+}
+
+/** Splits dynamic compact cells between the left (beside pinned) and
+ *  right of the camera gap, minimising the estimated width imbalance.
+ *  Shared by the UI row and the host's camera-anchored window position. */
+fun compactSplit(selected: List<IslandItem>): Pair<List<CompactCell>, List<CompactCell>> {
+    val pinnedCells = selected.filter { it.pinned }.flatMap { it.compact }
+    val dynCells = selected.filter { !it.pinned }.flatMap { it.compact }
+    val pinnedEst = pinnedCells.fold(0f) { acc, c -> acc + c.estimatedWidthDp() }
+    val dynEsts = dynCells.map { it.estimatedWidthDp() }
+    var bestK = 0
+    var bestDiff = Float.MAX_VALUE
+    for (k in 0..dynEsts.size) {
+        val left = pinnedEst + dynEsts.take(k).fold(0f) { acc, e -> acc + e }
+        val right = dynEsts.drop(k).fold(0f) { acc, e -> acc + e }
+        val d = left - right
+        val diff = if (d < 0) -d else d
+        if (diff < bestDiff) {
+            bestDiff = diff
+            bestK = k
+        }
+    }
+    return dynCells.take(bestK) to dynCells.drop(bestK)
+}
+
+/** Estimated width (dp) of everything left of the camera gap in compact
+ *  (left dynamic cells + pinned cells), for anchoring the window. */
+fun compactLeftEstDp(selected: List<IslandItem>): Float {
+    val (leftDyn, _) = compactSplit(selected)
+    val pinned = selected.filter { it.pinned }.flatMap { it.compact }
+    return (leftDyn + pinned).fold(0f) { acc, c -> acc + c.estimatedWidthDp() }
 }
 
 /** Width budget (dp) for compact cell content: screen minus window
@@ -111,6 +165,8 @@ class IslandWindowHost(
     val spec = MutableStateFlow(computeSpec())
     val compactHeightDp = MutableStateFlow(settings.compactHeightDp)
     val islandOpacityPct = MutableStateFlow(settings.islandOpacityPct)
+    val capsuleStyle = MutableStateFlow(settings.capsuleStyle)
+    val compactOrder = MutableStateFlow(settings.compactOrder)
 
     private var composeView: ComposeView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
@@ -188,6 +244,7 @@ class IslandWindowHost(
                         spec = spec,
                         compactHeightDp = compactHeightDp,
                         opacityPct = islandOpacityPct,
+                        compactOrder = compactOrder,
                         onOpenItem = { item -> openItemTarget(item) }
                     )
                 }
@@ -209,7 +266,7 @@ class IslandWindowHost(
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
-            x = xForWidth(widthPx, s)
+            x = xForStage(controller.stage.value, widthPx, s)
             y = yForSpec(s, compactHeightPx(s))
         }
         layoutParams = params
@@ -231,10 +288,15 @@ class IslandWindowHost(
                 Box(
                     Modifier.fillMaxSize()
                         .pointerInput(Unit) {
-                            detectTapGestures {
-                                controller.touchActivity()
-                                controller.expandFocusedOrTop()
-                            }
+                            detectTapGestures(
+                                onLongPress = {
+                                    controller.topOpenableItem()?.let { openItemTarget(it) }
+                                },
+                                onTap = {
+                                    controller.touchActivity()
+                                    controller.expandFocusedOrTop()
+                                }
+                            )
                         }
                         .pointerInput(Unit) {
                             var totalDrag = 0f
@@ -246,6 +308,54 @@ class IslandWindowHost(
                                 },
                                 onDragEnd = {
                                     if (totalDrag > 60f) controller.expandFocusedOrTop()
+                                }
+                            )
+                        }
+                        .pointerInput(Unit) {
+                            var totalSlide = 0f
+                            var stepped = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { totalSlide = 0f; stepped = 0f },
+                                onHorizontalDrag = { change, amount ->
+                                    totalSlide += amount
+                                    change.consume()
+                                    if (!MediaControlBus.hasMedia) {
+                                        stepped += amount
+                                        val am = context.getSystemService(
+                                            android.media.AudioManager::class.java
+                                        )
+                                        while (stepped > 70f) {
+                                            android.util.Log.d("WalkerIsland", "slide volume raise")
+                                            runCatching {
+                                                am?.adjustStreamVolume(
+                                                    android.media.AudioManager.STREAM_MUSIC,
+                                                    android.media.AudioManager.ADJUST_RAISE,
+                                                    android.media.AudioManager.FLAG_SHOW_UI
+                                                )
+                                            }
+                                            stepped -= 70f
+                                        }
+                                        while (stepped < -70f) {
+                                            android.util.Log.d("WalkerIsland", "slide volume lower")
+                                            runCatching {
+                                                am?.adjustStreamVolume(
+                                                    android.media.AudioManager.STREAM_MUSIC,
+                                                    android.media.AudioManager.ADJUST_LOWER,
+                                                    android.media.AudioManager.FLAG_SHOW_UI
+                                                )
+                                            }
+                                            stepped += 70f
+                                        }
+                                    }
+                                },
+                                onDragEnd = {
+                                    controller.touchActivity()
+                                    if (MediaControlBus.hasMedia) {
+                                        when {
+                                            totalSlide > 60f -> MediaControlBus.skipNext?.invoke()
+                                            totalSlide < -60f -> MediaControlBus.skipPrevious?.invoke()
+                                        }
+                                    }
                                 }
                             )
                         }
@@ -266,7 +376,7 @@ class IslandWindowHost(
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
-            x = xForWidth(widthPx, s)
+            x = xForStage(controller.stage.value, widthPx, s)
             y = yForSpec(s, compactHeightPx(s))
         }
         touchView = tView
@@ -291,6 +401,7 @@ class IslandWindowHost(
                     NotificationCapsuleContent(
                         state = capsuleState,
                         opacityPct = islandOpacityPct,
+                        stylePct = capsuleStyle,
                         onTap = { dismissCurrentCapsule(open = true) }
                     )
                 }
@@ -354,6 +465,8 @@ class IslandWindowHost(
         spec.value = computeSpec()
         compactHeightDp.value = settings.compactHeightDp
         islandOpacityPct.value = settings.islandOpacityPct
+        capsuleStyle.value = settings.capsuleStyle
+        compactOrder.value = settings.compactOrder
         applyLayout()
     }
 
@@ -367,21 +480,38 @@ class IslandWindowHost(
         return centered.coerceIn(0, max(0, s.screenWidthPx - widthPx))
     }
 
+    /** Window X for a stage. Compact anchors on the camera (Essentials-
+     *  style): the window is positioned so the internal camera gap —
+     *  after row padding + left-of-gap estimated content — sits centred
+     *  on the cutout, instead of centring the whole window (which let
+     *  the gap drift off-lens whenever left/right widths differed). */
+    private fun xForStage(stage: IslandStage, widthPx: Int, s: IslandSpec): Int {
+        if (stage != IslandStage.Compact) return xForWidth(widthPx, s)
+        val selected = compactSelection(
+            controller.items.value.values, compactBudgetDp(s), settings.compactOrder
+        )
+        val leftEstDp = compactLeftEstDp(selected)
+        val anchored = s.camCenterXPx - (s.dp(leftEstDp + 10f) + s.camWidthPx / 2) +
+            s.dp(settings.camOffsetXDp.toFloat())
+        return anchored.coerceIn(0, max(0, s.screenWidthPx - widthPx))
+    }
+
     private fun widthForStage(stage: IslandStage, s: IslandSpec): Int {
         val items = controller.items.value.values
         val widthDp = when (stage) {
             IslandStage.Hidden -> s.camWidthDp
             IslandStage.Compact -> {
-                val selected = compactSelection(items, compactBudgetDp(s))
+                val selected = compactSelection(items, compactBudgetDp(s), settings.compactOrder)
                 val cells = selected.sumOf { it.compact.size.coerceAtLeast(1) }
-                val slotDp = s.camWidthDp + cells * settings.compactCellDp.toFloat() + 24f
-                // Content estimate: a fixed per-cell slot undercounts wide
-                // cells (e.g. a notification title), which then push the
-                // rightmost cells off the pill edge. Estimate from actual
-                // text, take the larger of slot/content.
-                val contentDp = s.camWidthDp + 32f + selected.flatMap { it.compact }
+                // Width follows actual content (estimated from cell text):
+                // the old fixed 58dp/cell slot minimum left a big empty
+                // indent beside the clock. The cell-width setting now
+                // widens/narrows around the content width (58 = neutral).
+                val contentDp = s.camWidthDp + 56f + selected.flatMap { it.compact }
                     .fold(0f) { acc, cell -> acc + cell.estimatedWidthDp() }
-                maxOf(slotDp, contentDp).coerceAtMost(s.screenWidthPx / s.density - 16f)
+                val widthDp = contentDp + cells * (settings.compactCellDp.toFloat() - 58f)
+                widthDp.coerceAtLeast(contentDp - 40f)
+                    .coerceAtMost(s.screenWidthPx / s.density - 16f)
             }
             IslandStage.Line -> min(360f, s.screenWidthPx / s.density - 24f)
             IslandStage.Expanded -> min(368f, s.screenWidthPx / s.density - 24f)
@@ -397,7 +527,7 @@ class IslandWindowHost(
         val params = layoutParams ?: return
         val widthPx = widthForStage(stage, s)
         params.width = widthPx
-        params.x = xForWidth(widthPx, s)
+        params.x = xForStage(stage, widthPx, s)
         params.y = yForSpec(s, compactHeightPx(s))
         view.visibility = if (stage == IslandStage.Hidden) View.GONE else View.VISIBLE
         runCatching { windowManager.updateViewLayout(view, params) }

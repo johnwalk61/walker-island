@@ -116,6 +116,18 @@ private fun IslandSetupScreen() {
     var showNotifications by remember { mutableStateOf(settings.showNotifications) }
     var hidePersistent by remember { mutableStateOf(settings.hidePersistentNotifications) }
     var notifCapsule by remember { mutableStateOf(settings.notificationCapsule) }
+    var capsuleStyle by remember { mutableIntStateOf(settings.capsuleStyle) }
+    var suppressHeadsUp by remember { mutableStateOf(settings.suppressSystemHeadsUp) }
+    var headsUpApplied by remember {
+        mutableStateOf(
+            Settings.Global.getInt(
+                context.contentResolver, "heads_up_notifications_enabled", 1
+            ) == 0
+        )
+    }
+    var showCalendar by remember { mutableStateOf(settings.showCalendar) }
+    var showAlarm by remember { mutableStateOf(settings.showAlarm) }
+    var compactOrder by remember { mutableStateOf(settings.compactOrder ?: DEFAULT_COMPACT_ORDER) }
     var calendarGranted by remember {
         mutableStateOf(
             androidx.core.content.ContextCompat.checkSelfPermission(
@@ -328,6 +340,32 @@ private fun IslandSetupScreen() {
             ToggleRow("📩 New-notification pop-up capsule", notifCapsule) {
                 notifCapsule = it; settings.notificationCapsule = it; IslandServices.coordinator?.refreshAll()
             }
+            ToggleRow("🔇 Suppress system heads-up pop-ups", suppressHeadsUp) {
+                suppressHeadsUp = it; settings.suppressSystemHeadsUp = it
+                val ok = IslandServices.coordinator?.applyHeadsUpSuppression() ?: false
+                headsUpApplied = ok || !it
+            }
+            if (suppressHeadsUp && !headsUpApplied) {
+                Text(
+                    "Needs one-time grant: adb shell pm grant com.walker.walkerisland android.permission.WRITE_SECURE_SETTINGS",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text("Pop-up capsule style", style = MaterialTheme.typography.bodyLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to "Full", 1 to "Condensed", 2 to "Minimal").forEach { (value, label) ->
+                    TextButton(onClick = {
+                        capsuleStyle = value; settings.capsuleStyle = value
+                        IslandServices.coordinator?.refreshSpec()
+                    }) {
+                        Text(
+                            if (capsuleStyle == value) "● $label" else label,
+                            fontWeight = if (capsuleStyle == value) FontWeight.Bold else FontWeight.Normal
+                        )
+                    }
+                }
+            }
             ToggleRow("🎵 Now playing media", showMedia) {
                 showMedia = it; settings.showMedia = it; IslandServices.coordinator?.refreshAll()
             }
@@ -343,6 +381,56 @@ private fun IslandSetupScreen() {
             ) {
                 showWeather = it; settings.showWeather = it; IslandServices.coordinator?.refreshAll()
             }
+            ToggleRow("🗓 Next calendar event", showCalendar) {
+                showCalendar = it; settings.showCalendar = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("⏰ Next alarm", showAlarm) {
+                showAlarm = it; settings.showAlarm = it; IslandServices.coordinator?.refreshAll()
+            }
+            Text(
+                "Compact order (when space is tight)",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                "Items higher up win a compact slot first; clock and battery always hug the camera.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            compactOrder.forEachIndexed { index, cat ->
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        compactCategoryLabel(cat),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        enabled = index > 0,
+                        onClick = {
+                            val updated = compactOrder.toMutableList()
+                                .apply { add(index - 1, removeAt(index)) }
+                            compactOrder = updated; settings.compactOrder = updated
+                            IslandServices.coordinator?.refreshSpec()
+                        }
+                    ) { Text("↑") }
+                    TextButton(
+                        enabled = index < compactOrder.lastIndex,
+                        onClick = {
+                            val updated = compactOrder.toMutableList()
+                                .apply { add(index + 1, removeAt(index)) }
+                            compactOrder = updated; settings.compactOrder = updated
+                            IslandServices.coordinator?.refreshSpec()
+                        }
+                    ) { Text("↓") }
+                }
+            }
+            TextButton(onClick = {
+                compactOrder = DEFAULT_COMPACT_ORDER; settings.compactOrder = null
+                IslandServices.coordinator?.refreshSpec()
+            }) { Text("Reset order") }
             ToggleRow("Hide island inside Walker Island app", hideInOwnApp) {
                 hideInOwnApp = it; settings.hideInOwnApp = it; IslandServices.coordinator?.refreshAll()
             }
@@ -417,6 +505,21 @@ private fun PermRow(title: String, subtitle: String, granted: Boolean, buttonTex
             }
         }
     }
+}
+
+private fun compactCategoryLabel(cat: String): String = when (cat) {
+    "time" -> "🕐 Clock"
+    "battery" -> "🔋 Battery"
+    "house" -> "🏠 House"
+    "notifications" -> "🔔 Notifications"
+    "weather" -> "🌡️ Weather"
+    "media" -> "🎵 Media"
+    "connectivity" -> "📶 Wi-Fi / mobile"
+    "hotspot" -> "📡 Hotspot"
+    "torch" -> "🔦 Flashlight"
+    "calendar" -> "🗓 Calendar"
+    "alarm" -> "⏰ Alarm"
+    else -> cat
 }
 
 @Composable

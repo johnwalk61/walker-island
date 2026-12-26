@@ -5,6 +5,7 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.res.Configuration
 import android.os.PowerManager
+import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.view.accessibility.AccessibilityEvent
@@ -43,13 +44,17 @@ class IslandCoordinator(context: Context) {
         ConnectivityPlugin(settings),
         TorchPlugin(settings),
         WeatherPlugin(settings),
-        HousePlugin(settings)
+        HousePlugin(settings),
+        CalendarIslandPlugin(settings),
+        AlarmPlugin(settings)
     )
 
     fun start() {
         if (started) return
         started = true
+        controller.compactOrder = settings.compactOrder
         StatusBarHider.forceClear()
+        if (settings.suppressSystemHeadsUp) applyHeadsUpSuppression()
         host = IslandWindowHost(hostContext, controller, settings).also { it.start() }
         for (plugin in plugins) {
             val pctx = PluginContext(appContext, scope) { key, item ->
@@ -69,6 +74,22 @@ class IslandCoordinator(context: Context) {
                 }
             }
         }
+    }
+
+    /** Suppress/restore system heads-up pop-ups per the toggle, so the
+     *  island capsule is the only popup. Returns true if the secure
+     *  setting was actually written (needs WRITE_SECURE_SETTINGS). */
+    fun applyHeadsUpSuppression(): Boolean {
+        val target = if (settings.suppressSystemHeadsUp) 0 else 1
+        val result = runCatching {
+            android.provider.Settings.Global.putInt(
+                appContext.contentResolver,
+                "heads_up_notifications_enabled",
+                target
+            )
+        }
+        android.util.Log.d("WalkerIsland", "heads-up apply target=$target result=$result")
+        return result.getOrDefault(false)
     }
 
     fun onHideIconsSettingChanged() {
@@ -134,6 +155,7 @@ class IslandCoordinator(context: Context) {
     }
 
     fun refreshSpec() {
+        controller.compactOrder = settings.compactOrder
         host?.refreshSpec()
     }
 
