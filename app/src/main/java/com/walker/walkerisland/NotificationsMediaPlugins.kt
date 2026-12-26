@@ -48,10 +48,111 @@ private fun notificationIconBitmap(context: Context, sbn: StatusBarNotification)
     return drawableToBitmap(drawable)
 }
 
-/** Mirrors active notifications onto the island: compact icon+app,
- *  line = title/text peek for important ones, expanded shows the full
- *  text with the notification's own action buttons (call answer/end,
- *  reply actions are skipped — RemoteInput needs a text field). */
+/** A calendar the user can include/exclude from popup today-events. */
+data class TodayCalendarOption(val id: Long, val name: String, val account: String?)
+
+/** All calendars visible to the app (empty without READ_CALENDAR). */
+fun loadTodayCalendars(context: Context): List<TodayCalendarOption> {
+    if (androidx.core.content.ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.READ_CALENDAR
+        ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+    ) return emptyList()
+    return runCatching {
+        val proj = arrayOf(
+            android.provider.CalendarContract.Calendars._ID,
+            android.provider.CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
+            android.provider.CalendarContract.Calendars.ACCOUNT_NAME
+        )
+        val out = mutableListOf<TodayCalendarOption>()
+        context.contentResolver.query(
+            android.provider.CalendarContract.Calendars.CONTENT_URI, proj, null, null,
+            "${android.provider.CalendarContract.Calendars.CALENDAR_DISPLAY_NAME} ASC"
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val name = cursor.getString(1)?.takeIf { it.isNotBlank() } ?: "Calendar"
+                out += TodayCalendarOption(
+                    id = cursor.getLong(0),
+                    name = name,
+                    account = cursor.getString(2)
+                )
+            }
+        }
+        out
+    }.getOrDefault(emptyList())
+}
+
+/** Today's upcoming calendar events for the capsule popup: timed events
+ *  starting from now, plus all-day events, formatted "h:mm a Title".
+ *  Empty without the READ_CALENDAR grant; cached for 5 minutes. */
+private object TodayEvents {
+    @Volatile private var cachedAtMs = 0L
+    @Volatile private var cachedLines: List<String> = emptyList()
+    @Volatile private var cachedSelection: String? = null
+
+    fun upcomingTodayLines(context: Context): List<String> {
+        if (androidx.core.content.ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.READ_CALENDAR
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) return emptyList()
+        // null selection = all calendars; signature also keys the cache,
+        // so picker toggles apply to the next popup immediately.
+        val selectedIds = IslandSettings(context).todayCalendarIds
+        val selectionSig = selectedIds?.sorted()?.joinToString(",") ?: "ALL"
+        val now = System.currentTimeMillis()
+        if (cachedAtMs > 0 && cachedSelection == selectionSig &&
+            now - cachedAtMs < 5 * 60_000L
+        ) return cachedLines
+        val lines = runCatching {
+            val cal = java.util.Calendar.getInstance().apply {
+                set(java.util.Calendar.HOUR_OF_DAY, 0)
+                set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            val dayBegin = cal.timeInMillis
+            cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+            val dayEnd = cal.timeInMillis
+            val uri = android.provider.CalendarContract.Instances.CONTENT_URI.buildUpon()
+                .appendPath(dayBegin.toString()).appendPath(dayEnd.toString()).build()
+            val proj = arrayOf(
+                android.provider.CalendarContract.Instances.TITLE,
+                android.provider.CalendarContract.Instances.BEGIN,
+                android.provider.CalendarContract.Instances.ALL_DAY,
+                android.provider.CalendarContract.Instances.CALENDAR_ID
+            )
+            val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+            val out = mutableListOf<String>()
+            context.contentResolver.query(
+                uri, proj, null, null,
+                "${android.provider.CalendarContract.Instances.BEGIN} ASC"
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    if (selectedIds != null && cursor.getLong(3) !in selectedIds) continue
+                    val title = cursor.getString(0)?.takeIf { it.isNotBlank() } ?: continue
+                    val begin = cursor.getLong(1)
+                    val allDay = cursor.getInt(2) != 0
+                    if (!allDay && begin < now) continue // upcoming only
+                    val whenText = if (allDay) "All day" else fmt.format(java.util.Date(begin))
+                    out += "$whenText $title"
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+        android.util.Log.d("WalkerIsland", "capsule upcoming today events (calendars=$selectionSig): $lines")
+        cachedLines = lines
+        cachedSelection = selectionSig
+        cachedAtMs = now
+        return lines
+    }
+}
+
+/** Notifications onto the island: persistent/ongoing ones are hidden
+ *  entirely (calls exempt); fresh non-ongoing posts pop in a lower
+ *  capsule for a few seconds and disappear (capsule mode, default).
+ *  With capsule mode off, the old behaviour applies: a permanent
+ *  compact icon item, Line peek for high-importance posts, expanded
+ *  shows full text with the notification's own action buttons (reply
+ *  actions are skipped — RemoteInput needs a text field). */
 class NotificationsPlugin(
     private val settings: IslandSettings,
     private val listenerProvider: () -> IslandNotificationListener?
@@ -85,19 +186,24 @@ class NotificationsPlugin(
         }
         knownKeys.clear()
         knownKeys += activeKeys
-        active.forEach { publishOne(it) }
+        active.forEach { publishOne(it, fromPosted = false) }
     }
 
-    fun onPosted(sbn: StatusBarNotification) {
-        publishOne(sbn)
+    fun onPosted(sbn: StatusBarNotification, rankingImportance: Int? = null) {
+        publishOne(sbn, fromPosted = true, rankingImportance = rankingImportance)
     }
 
     fun onRemoved(sbnKey: String) {
         knownKeys.remove(sbnKey)
         ctx?.clear("notif/$sbnKey")
+        IslandServices.coordinator?.dismissNotificationCapsule(sbnKey)
     }
 
-    private fun publishOne(sbn: StatusBarNotification) {
+    private fun publishOne(
+        sbn: StatusBarNotification,
+        fromPosted: Boolean,
+        rankingImportance: Int? = null
+    ) {
         val c = ctx ?: return
         val n = sbn.notification
         if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
@@ -105,11 +211,24 @@ class NotificationsPlugin(
         // over other apps") are ongoing and would squat a compact slot
         // forever; never mirror them.
         if (sbn.packageName == "android") return
+        val itemKey = "notif/${sbn.key}"
+        knownKeys += sbn.key
         if (!settings.showNotifications) {
-            c.clear("notif/${sbn.key}")
+            c.clear(itemKey)
             return
         }
-        knownKeys += sbn.key
+        val isCall = n.category == Notification.CATEGORY_CALL ||
+            sbn.packageName.contains("dialer", ignoreCase = true) ||
+            sbn.packageName.contains("telecom", ignoreCase = true)
+        // Persistent/ongoing notifications (foreground services, sync,
+        // charging, media playback, ...) would squat the compact slot
+        // forever — hide them entirely. Calls stay: they're live.
+        val persistent = !isCall && (sbn.isOngoing ||
+            (n.flags and Notification.FLAG_ONGOING_EVENT) != 0)
+        if (persistent && settings.hidePersistentNotifications) {
+            c.clear(itemKey)
+            return
+        }
         val extras = n.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
             ?.takeIf { it.isNotBlank() } ?: sbn.packageName
@@ -119,10 +238,9 @@ class NotificationsPlugin(
             val pm = c.context.packageManager
             pm.getApplicationLabel(pm.getApplicationInfo(sbn.packageName, 0)).toString()
         }.getOrDefault(sbn.packageName)
-        val isCall = n.category == Notification.CATEGORY_CALL ||
-            sbn.packageName.contains("dialer", ignoreCase = true) ||
-            sbn.packageName.contains("telecom", ignoreCase = true)
-        val imp = runCatching {
+        // Ranking importance (listener-provided) wins; the channel lookup
+        // below only knows our own app's channels and reads 0 otherwise.
+        val imp = rankingImportance ?: runCatching {
             (c.context.getSystemService(android.app.NotificationManager::class.java)
                 ?.getNotificationChannel(n.channelId)?.importance ?: 0)
         }.getOrDefault(0)
@@ -130,7 +248,27 @@ class NotificationsPlugin(
         val actions = n.actions?.toList().orEmpty()
             .filter { it.remoteInputs.isNullOrEmpty() }
             .take(3)
-        val itemKey = "notif/${sbn.key}"
+        // Capsule mode: fresh non-call notifications appear in the lower
+        // capsule for a few seconds and disappear — no permanent compact
+        // item, and pre-existing shade notifications don't capsule on
+        // refresh (only real-time posts do).
+        if (settings.notificationCapsule && !isCall) {
+            c.clear(itemKey)
+            if (fromPosted && imp >= android.app.NotificationManager.IMPORTANCE_DEFAULT) {
+                IslandServices.coordinator?.showNotificationCapsule(
+                    CapsuleNotification(
+                        key = sbn.key,
+                        iconBitmap = iconBitmap,
+                        iconText = if (iconBitmap == null) "🔔" else null,
+                        title = title,
+                        text = text,
+                        todayEvents = TodayEvents.upcomingTodayLines(c.context),
+                        onTap = { runCatching { n.contentIntent?.send() } }
+                    )
+                )
+            }
+            return
+        }
         c.publish(
             IslandItem(
                 key = itemKey,

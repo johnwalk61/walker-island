@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -233,6 +234,75 @@ private fun CompactCellView(cell: CompactCell) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 softWrap = false
+            )
+        }
+    }
+}
+
+/** The transient lower capsule: icon, title and one line of text in its
+ *  own rounded surface below the island pill. Rendered in a separate
+ *  window owned by IslandWindowHost; tap opens the notification. */
+@Composable
+fun NotificationCapsuleContent(
+    state: StateFlow<CapsuleNotification?>,
+    opacityPct: StateFlow<Int>,
+    onTap: () -> Unit
+) {
+    val capsule by state.collectAsState()
+    val opacity by opacityPct.collectAsState()
+    val c = capsule ?: return
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(
+                Color.Black.copy(alpha = (opacity.coerceIn(0, 100) / 100f)),
+                RoundedCornerShape(24.dp)
+            )
+            .clickable { onTap() }
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (c.iconBitmap != null) {
+                Image(c.iconBitmap.asImageBitmap(), contentDescription = null, modifier = Modifier.size(24.dp))
+            } else if (!c.iconText.isNullOrBlank()) {
+                Text(c.iconText!!, fontSize = 18.sp(), color = Color.White)
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    c.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (c.text.isNotBlank()) {
+                    Text(
+                        c.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFB0B0B0),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        if (c.todayEvents.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Box(
+                Modifier.fillMaxWidth().height(1.dp)
+                    .background(Color.White.copy(alpha = 0.18f))
+            )
+            Spacer(Modifier.height(6.dp))
+            val shown = c.todayEvents.take(2).joinToString(" · ")
+            val more = if (c.todayEvents.size > 2) " · +${c.todayEvents.size - 2} more" else ""
+            Text(
+                "🗓 Today: $shown$more",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFD6D6D6),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

@@ -11,6 +11,8 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -112,6 +114,22 @@ private fun IslandSetupScreen() {
     var showTime by remember { mutableStateOf(settings.showTime) }
     var showBattery by remember { mutableStateOf(settings.showBattery) }
     var showNotifications by remember { mutableStateOf(settings.showNotifications) }
+    var hidePersistent by remember { mutableStateOf(settings.hidePersistentNotifications) }
+    var notifCapsule by remember { mutableStateOf(settings.notificationCapsule) }
+    var calendarGranted by remember {
+        mutableStateOf(
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.READ_CALENDAR
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val calendarLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> calendarGranted = granted }
+    var selectedCalendarIds by remember { mutableStateOf(settings.todayCalendarIds) }
+    val todayCalendars = remember(calendarGranted, status) {
+        if (calendarGranted) loadTodayCalendars(context) else emptyList()
+    }
     var showMedia by remember { mutableStateOf(settings.showMedia) }
     var showTorch by remember { mutableStateOf(settings.showTorch) }
     var showWeather by remember { mutableStateOf(settings.showWeather) }
@@ -129,6 +147,10 @@ private fun IslandSetupScreen() {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 status = readStatus(context)
+                calendarGranted =
+                    androidx.core.content.ContextCompat.checkSelfPermission(
+                        context, android.Manifest.permission.READ_CALENDAR
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -180,6 +202,70 @@ private fun IslandSetupScreen() {
                 granted = status.notifListener,
                 onClick = { openIntent(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
             )
+            PermRow(
+                title = "Calendar (today's events in pop-ups)",
+                subtitle = if (calendarGranted) "Granted ✓ — upcoming events for today appear in notification pop-ups" else "Optional — adds today's upcoming events to notification pop-ups",
+                granted = calendarGranted,
+                onClick = {
+                    if (!calendarGranted) {
+                        calendarLauncher.launch(android.Manifest.permission.READ_CALENDAR)
+                    }
+                }
+            )
+            if (calendarGranted) {
+                Text(
+                    "Calendars in pop-ups",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                if (todayCalendars.isEmpty()) {
+                    Text(
+                        "No calendars found on this device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    val allIds = todayCalendars.map { it.id }.toSet()
+                    val effectiveSelected = selectedCalendarIds ?: allIds
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = {
+                            selectedCalendarIds = null; settings.todayCalendarIds = null
+                        }) { Text("All calendars") }
+                        TextButton(onClick = {
+                            selectedCalendarIds = emptySet(); settings.todayCalendarIds = emptySet()
+                        }) { Text("None") }
+                    }
+                    todayCalendars.forEach { cal ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(cal.name, style = MaterialTheme.typography.bodyLarge)
+                                cal.account?.takeIf { it.isNotBlank() }?.let {
+                                    Text(
+                                        it,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = cal.id in effectiveSelected,
+                                onCheckedChange = { checked ->
+                                    val updated = if (checked) {
+                                        effectiveSelected + cal.id
+                                    } else {
+                                        effectiveSelected - cal.id
+                                    }
+                                    selectedCalendarIds = updated
+                                    settings.todayCalendarIds = updated
+                                }
+                            )
+                        }
+                    }
+                }
+            }
             PermRow(
                 title = "Battery unrestricted",
                 subtitle = if (status.batteryOk) "Unrestricted ✓" else "Recommended so Android doesn't kill the island",
@@ -235,6 +321,12 @@ private fun IslandSetupScreen() {
             }
             ToggleRow("🔔 Notifications", showNotifications) {
                 showNotifications = it; settings.showNotifications = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("🙈 Hide persistent notifications", hidePersistent) {
+                hidePersistent = it; settings.hidePersistentNotifications = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("📩 New-notification pop-up capsule", notifCapsule) {
+                notifCapsule = it; settings.notificationCapsule = it; IslandServices.coordinator?.refreshAll()
             }
             ToggleRow("🎵 Now playing media", showMedia) {
                 showMedia = it; settings.showMedia = it; IslandServices.coordinator?.refreshAll()

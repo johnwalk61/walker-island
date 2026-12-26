@@ -44,6 +44,21 @@ fun CompactCell.estimatedWidthDp(): Float {
     return iconDp + spacerDp + (text?.length ?: 0) * 7f + 10f
 }
 
+/** A transient notification shown in the lower capsule window (below the
+ *  island pill) for a few seconds instead of squatting a compact slot.
+ *  [key] is the notification's StatusBarNotification key, for dismissal
+ *  when the notification is removed. */
+data class CapsuleNotification(
+    val key: String,
+    val iconBitmap: Bitmap? = null,
+    val iconText: String? = null,
+    val title: String,
+    val text: String = "",
+    /** Upcoming events for today ("h:mm a Title"), shown under the notification. */
+    val todayEvents: List<String> = emptyList(),
+    val onTap: () -> Unit = {}
+)
+
 /** The single-line peek layout: icon, start text, camera gap, end text. */
 data class LineContent(
     val iconText: String? = null,
@@ -234,6 +249,30 @@ class IslandSettings(context: Context) {
     var showNotifications: Boolean
         get() = prefs.getBoolean("show_notifications", true)
         set(v) = prefs.edit().putBoolean("show_notifications", v).apply()
+    /** Hide persistent/ongoing notifications (foreground services, sync,
+     *  USB debugging, ...) from the island entirely; calls exempt. */
+    var hidePersistentNotifications: Boolean
+        get() = prefs.getBoolean("hide_persistent_notifications", true)
+        set(v) = prefs.edit().putBoolean("hide_persistent_notifications", v).apply()
+    /** Show fresh non-ongoing notifications as a transient lower capsule
+     *  instead of a permanent compact island item. */
+    var notificationCapsule: Boolean
+        get() = prefs.getBoolean("notification_capsule", true)
+        set(v) = prefs.edit().putBoolean("notification_capsule", v).apply()
+    /** Calendars included in the popup's today-events line, by calendar
+     *  id; null (unset) = all calendars. */
+    var todayCalendarIds: Set<Long>?
+        get() {
+            val raw = prefs.getString("today_calendar_ids", null) ?: return null
+            if (raw.isEmpty()) return emptySet()
+            return raw.split(',').mapNotNull { it.toLongOrNull() }.toSet()
+        }
+        set(v) {
+            val editor = prefs.edit()
+            if (v == null) editor.remove("today_calendar_ids")
+            else editor.putString("today_calendar_ids", v.joinToString(","))
+            editor.apply()
+        }
     var showMedia: Boolean
         get() = prefs.getBoolean("show_media", true)
         set(v) = prefs.edit().putBoolean("show_media", v).apply()

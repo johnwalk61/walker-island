@@ -100,12 +100,22 @@ class IslandCoordinator(context: Context) {
         plugins.forEach { runCatching { it.refresh() } }
     }
 
-    fun onNotificationPosted(sbn: StatusBarNotification) {
-        notificationsPlugin.onPosted(sbn)
+    fun onNotificationPosted(sbn: StatusBarNotification, rankingImportance: Int?) {
+        notificationsPlugin.onPosted(sbn, rankingImportance)
     }
 
     fun onNotificationRemoved(key: String) {
         notificationsPlugin.onRemoved(key)
+    }
+
+    /** Transient lower-capsule display for fresh notifications (see
+     *  NotificationsPlugin); the window host queues and times them. */
+    fun showNotificationCapsule(capsule: CapsuleNotification) {
+        host?.showCapsule(capsule)
+    }
+
+    fun dismissNotificationCapsule(key: String) {
+        host?.dismissCapsule(key)
     }
 
     fun onForegroundPackage(pkg: String?) {
@@ -215,8 +225,22 @@ class IslandNotificationListener : NotificationListenerService() {
         IslandServices.coordinator?.onNotificationListenerDisconnected()
     }
 
+    override fun onNotificationPosted(
+        sbn: StatusBarNotification?,
+        rankingMap: NotificationListenerService.RankingMap?
+    ) {
+        if (sbn == null) return
+        // RankingMap importance is authoritative for other apps' channels
+        // (NotificationManager.getNotificationChannel only knows our own).
+        val imp = runCatching {
+            val ranking = NotificationListenerService.Ranking()
+            if (rankingMap?.getRanking(sbn.key, ranking) == true) ranking.importance else null
+        }.getOrNull()
+        IslandServices.coordinator?.onNotificationPosted(sbn, imp)
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        sbn?.let { IslandServices.coordinator?.onNotificationPosted(it) }
+        sbn?.let { IslandServices.coordinator?.onNotificationPosted(it, null) }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {

@@ -30,6 +30,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.max
@@ -114,6 +116,11 @@ class IslandWindowHost(
     private var layoutParams: WindowManager.LayoutParams? = null
     private var touchView: ComposeView? = null
     private var touchParams: WindowManager.LayoutParams? = null
+    private var capsuleView: ComposeView? = null
+    private var capsuleParams: WindowManager.LayoutParams? = null
+    private val capsuleState = MutableStateFlow<CapsuleNotification?>(null)
+    private val capsuleQueue = ArrayDeque<CapsuleNotification>()
+    private var capsuleJob: Job? = null
     @Volatile private var showing = false
 
     init {
@@ -270,6 +277,48 @@ class IslandWindowHost(
             IslandStage.Compact, IslandStage.Line -> View.VISIBLE
             else -> View.GONE
         }
+        // Lower capsule window: transient notification popups below the
+        // island pill (queued, a few seconds each, tap opens). Separate
+        // TYPE_APPLICATION_OVERLAY window, heads-up style.
+        val cView = ComposeView(context).apply {
+            setViewTreeLifecycleOwner(this@IslandWindowHost)
+            setViewTreeSavedStateRegistryOwner(this@IslandWindowHost)
+            setViewTreeViewModelStoreOwner(this@IslandWindowHost)
+            setContent {
+                androidx.compose.material3.MaterialTheme(
+                    colorScheme = androidx.compose.material3.darkColorScheme()
+                ) {
+                    NotificationCapsuleContent(
+                        state = capsuleState,
+                        opacityPct = islandOpacityPct,
+                        onTap = { dismissCurrentCapsule(open = true) }
+                    )
+                }
+            }
+        }
+        val cWidth = capsuleWidthPx(s)
+        val cParams = WindowManager.LayoutParams(
+            cWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= 28) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            x = xForWidth(cWidth, s)
+            y = capsuleY(s)
+        }
+        capsuleView = cView
+        capsuleParams = cParams
+        runCatching { windowManager.addView(cView, cParams) }
+            .onFailure { android.util.Log.w("WalkerIsland", "capsule addView failed: ${it.message}") }
+        cView.visibility = View.GONE
         view.visibility = if (controller.stage.value == IslandStage.Hidden) View.GONE else View.VISIBLE
         showing = true
         lifecycleRegistry.currentState = Lifecycle.State.RESUMED
@@ -286,6 +335,13 @@ class IslandWindowHost(
         showing = false
         composeView?.let { runCatching { windowManager.removeViewImmediate(it) } }
         touchView?.let { runCatching { windowManager.removeViewImmediate(it) } }
+        capsuleJob?.cancel()
+        capsuleJob = null
+        capsuleQueue.clear()
+        capsuleState.value = null
+        capsuleView?.let { runCatching { windowManager.removeViewImmediate(it) } }
+        capsuleView = null
+        capsuleParams = null
         composeView = null
         touchView = null
         touchParams = null
@@ -360,12 +416,105 @@ class IslandWindowHost(
             }
             runCatching { windowManager.updateViewLayout(tView, tParams) }
         }
+        // Capsule: keep it glued below the pill; suspend it (re-queue at
+        // front) while Expanded so it never covers the expanded card,
+        // resume the queue on any other stage.
+        if (stage == IslandStage.Expanded) {
+            val current = capsuleState.value
+            if (current != null) {
+                capsuleJob?.cancel()
+                capsuleJob = null
+                capsuleQueue.addFirst(current)
+                capsuleState.value = null
+                capsuleView?.visibility = View.GONE
+            }
+        } else if (capsuleState.value == null) {
+            showNextCapsule()
+        }
+        applyCapsuleLayout()
     }
 
     private fun compactHeightPx(s: IslandSpec): Int {
         val autoPx = max(s.camHeightPx + s.dp(14f), s.dp(46f))
         val pref = settings.compactHeightDp
         return if (pref != 0) max(autoPx + s.dp(pref.toFloat()), s.dp(28f)) else autoPx
+    }
+
+    // --- Lower notification capsule (queue of transient popups) ---
+
+    fun showCapsule(capsule: CapsuleNotification) {
+        if (!showing) return
+        scope.launch {
+            if (controller.suppressed) return@launch
+            val current = capsuleState.value
+            if (current?.key == capsule.key) {
+                capsuleState.value = capsule
+                restartCapsuleTimer()
+                return@launch
+            }
+            capsuleQueue.removeAll { it.key == capsule.key }
+            capsuleQueue.addLast(capsule)
+            while (capsuleQueue.size > MAX_QUEUED_CAPSULES) capsuleQueue.removeFirst()
+            if (current == null) showNextCapsule()
+        }
+    }
+
+    fun dismissCapsule(key: String) {
+        scope.launch {
+            capsuleQueue.removeAll { it.key == key }
+            if (capsuleState.value?.key == key) dismissCurrentCapsule(open = false)
+        }
+    }
+
+    private fun showNextCapsule() {
+        if (controller.stage.value == IslandStage.Expanded) return
+        val next = capsuleQueue.removeFirstOrNull() ?: return
+        capsuleState.value = next
+        capsuleView?.visibility = View.VISIBLE
+        applyCapsuleLayout()
+        restartCapsuleTimer()
+    }
+
+    private fun dismissCurrentCapsule(open: Boolean) {
+        val current = capsuleState.value ?: return
+        capsuleJob?.cancel()
+        capsuleJob = null
+        capsuleState.value = null
+        capsuleView?.visibility = View.GONE
+        if (open) runCatching { current.onTap() }
+        showNextCapsule()
+    }
+
+    private fun restartCapsuleTimer() {
+        capsuleJob?.cancel()
+        capsuleJob = scope.launch {
+            delay(CAPSULE_DURATION_MS)
+            dismissCurrentCapsule(open = false)
+        }
+    }
+
+    private fun applyCapsuleLayout() {
+        val cView = capsuleView ?: return
+        val cParams = capsuleParams ?: return
+        if (!showing) return
+        val s = spec.value
+        val w = capsuleWidthPx(s)
+        cParams.width = w
+        cParams.x = xForWidth(w, s)
+        cParams.y = capsuleY(s)
+        runCatching { windowManager.updateViewLayout(cView, cParams) }
+    }
+
+    private fun capsuleWidthPx(s: IslandSpec): Int =
+        s.dp(min(360f, s.screenWidthPx / s.density - 24f))
+
+    /** Capsule top Y: just below the island pill. */
+    private fun capsuleY(s: IslandSpec): Int =
+        yForSpec(s, compactHeightPx(s)) + compactHeightPx(s) + s.dp(10f)
+
+    private companion object {
+        const val CAPSULE_DURATION_MS = 4_500L
+        const val MAX_QUEUED_CAPSULES = 5
     }
 
     private fun openItemTarget(item: IslandItem) {
