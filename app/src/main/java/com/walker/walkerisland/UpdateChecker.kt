@@ -89,7 +89,11 @@ object UpdateChecker {
         }
     }
 
-    suspend fun download(context: Context, update: AppUpdate): File = withContext(Dispatchers.IO) {
+    suspend fun download(
+        context: Context,
+        update: AppUpdate,
+        onProgress: (Int) -> Unit = {}
+    ): File = withContext(Dispatchers.IO) {
         val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "updates").apply { mkdirs() }
         val out = File(dir, update.apkName)
         val connection = (URL(update.downloadUrl).openConnection() as HttpURLConnection).apply {
@@ -98,7 +102,27 @@ object UpdateChecker {
             readTimeout = 120000
             instanceFollowRedirects = true
         }
-        connection.inputStream.use { input -> out.outputStream().use { input.copyTo(it) } }
+        val total = connection.contentLength.toLong()
+        var readBytes = 0L
+        var lastPercent = -1
+        connection.inputStream.use { input ->
+            out.outputStream().use { output ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    output.write(buffer, 0, n)
+                    readBytes += n
+                    if (total > 0) {
+                        val pct = (readBytes * 100 / total).toInt()
+                        if (pct != lastPercent) {
+                            lastPercent = pct
+                            withContext(Dispatchers.Main) { onProgress(pct) }
+                        }
+                    }
+                }
+            }
+        }
         out
     }
 

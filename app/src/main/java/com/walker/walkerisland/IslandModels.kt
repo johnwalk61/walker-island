@@ -41,12 +41,12 @@ data class CompactCell(
 
 /** Rough intrinsic width estimate (dp) used for compact budget/window
  *  sizing, symmetric layout, and tap hit-mapping: icon slot + spacer +
- *  ~8dp per text char + cell padding. Icon/text are sp-sized, so those
+ *  ~7dp per text char + cell padding. Icon/text are sp-sized, so those
  *  parts scale with the system font scale. */
 fun CompactCell.estimatedWidthDp(fontScale: Float = 1f): Float {
-    val iconDp = if (iconBitmap != null || !iconText.isNullOrBlank()) 20f * fontScale else 0f
+    val iconDp = if (iconBitmap != null || !iconText.isNullOrBlank()) 16f * fontScale else 0f
     val spacerDp = if (iconDp > 0f && !text.isNullOrBlank()) 5f else 0f
-    return iconDp + spacerDp + (text?.length ?: 0) * 8f * fontScale + 10f
+    return iconDp + spacerDp + (text?.length ?: 0) * 7f * fontScale + 10f
 }
 
 /** A transient notification shown in the lower capsule window (below the
@@ -350,6 +350,10 @@ class IslandSettings(context: Context) {
     var capsuleStyle: Int
         get() = prefs.getInt("capsule_style", 0)
         set(v) = prefs.edit().putInt("capsule_style", v).apply()
+    /** How long a notification pop-up capsule stays visible (ms). */
+    var capsuleDurationMs: Int
+        get() = prefs.getInt("capsule_duration_ms", 4500)
+        set(v) = prefs.edit().putInt("capsule_duration_ms", v).apply()
     /** Suppress the system heads-up popup so only our capsule shows.
      *  Needs WRITE_SECURE_SETTINGS granted (adb pm grant). */
     var suppressSystemHeadsUp: Boolean
@@ -414,6 +418,11 @@ class IslandSettings(context: Context) {
     var hideStatusIcons: Boolean
         get() = prefs.getBoolean("hide_status_icons", false)
         set(v) = prefs.edit().putBoolean("hide_status_icons", v).apply()
+    /** Hide status-bar icons whenever the island is visible (not just
+     *  while expanded), restoring them while the shade is open. */
+    var hideStatusIconsAlways: Boolean
+        get() = prefs.getBoolean("hide_status_icons_always", false)
+        set(v) = prefs.edit().putBoolean("hide_status_icons_always", v).apply()
     /** Compact pill height offset in dp from auto; 0 = auto (camera height
      *  + padding), negative = shorter, positive = taller. */
     var compactHeightDp: Int

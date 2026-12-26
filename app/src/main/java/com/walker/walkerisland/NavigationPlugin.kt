@@ -59,7 +59,9 @@ class NavigationPlugin(
         this.ctx = ctx
         ctx.scope.launch {
             while (true) {
-                publishScan()
+                runCatching { publishScan() }.onFailure {
+                    android.util.Log.e("WalkerIsland", "navigation scan failed", it)
+                }
                 delay(5_000L)
             }
         }
@@ -70,7 +72,11 @@ class NavigationPlugin(
     }
 
     override fun refresh() {
-        ctx?.scope?.launch { publishScan() }
+        ctx?.scope?.launch {
+            runCatching { publishScan() }.onFailure {
+                android.util.Log.e("WalkerIsland", "navigation scan failed", it)
+            }
+        }
     }
 
     private fun publishScan() {

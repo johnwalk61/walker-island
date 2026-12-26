@@ -35,6 +35,7 @@ class IslandCoordinator(context: Context) {
     private var host: IslandWindowHost? = null
     @Volatile private var notificationListener: IslandNotificationListener? = null
     @Volatile private var foregroundPackage: String? = null
+    @Volatile private var shadeOpen = false
     @Volatile private var started = false
 
     private val notificationsPlugin = NotificationsPlugin(settings) { notificationListener }
@@ -61,6 +62,12 @@ class IslandCoordinator(context: Context) {
     fun start() {
         if (started) return
         started = true
+        // Adopt an already-connected notification listener: after installs/
+        // toggles the listener often binds BEFORE this coordinator, and
+        // onListenerConnected won't fire again for the existing binding —
+        // without this, listener-fed plugins (notifications, media,
+        // timer, progress, navigation) see a null listener forever.
+        IslandServices.notificationListener?.let { notificationListener = it }
         controller.compactOrder = settings.compactOrder
         StatusBarHider.forceClear()
         if (settings.suppressSystemHeadsUp) applyHeadsUpSuppression()
@@ -83,11 +90,7 @@ class IslandCoordinator(context: Context) {
                     buzz(6)
                 }
                 prevStage = stage
-                if (settings.hideStatusIcons && stage == IslandStage.Expanded) {
-                    StatusBarHider.hide()
-                } else {
-                    StatusBarHider.show()
-                }
+                updateStatusBarIcons(stage)
             }
         }
     }
@@ -119,12 +122,28 @@ class IslandCoordinator(context: Context) {
         return result.getOrDefault(false)
     }
 
+    /** Status-bar icon hiding: always-mode wins over expanded-only;
+     *  either way icons restore while the shade is open (and whenever
+     *  the island itself is hidden). */
+    private fun updateStatusBarIcons(stage: IslandStage = controller.stage.value) {
+        val shouldHide = !shadeOpen && stage != IslandStage.Hidden &&
+            (settings.hideStatusIconsAlways ||
+                (settings.hideStatusIcons && stage == IslandStage.Expanded))
+        if (shouldHide) StatusBarHider.hide() else StatusBarHider.show()
+    }
+
+    /** Notification shade pulled down/up (from accessibility window
+     *  events): hide the island while the shade is open, restore the
+     *  previous stage (including Expanded) when it closes. */
+    fun onShadeVisibilityChanged(open: Boolean) {
+        if (shadeOpen == open) return
+        shadeOpen = open
+        updateSuppression()
+        updateStatusBarIcons()
+    }
+
     fun onHideIconsSettingChanged() {
-        if (settings.hideStatusIcons && controller.stage.value == IslandStage.Expanded) {
-            StatusBarHider.hide()
-        } else {
-            StatusBarHider.show()
-        }
+        updateStatusBarIcons()
     }
 
     fun stop() {
@@ -151,11 +170,13 @@ class IslandCoordinator(context: Context) {
     fun onNotificationPosted(sbn: StatusBarNotification, rankingImportance: Int?) {
         notificationsPlugin.onPosted(sbn, rankingImportance)
         timerPlugin.onPosted(sbn)
+        progressPlugin.onPosted(sbn)
     }
 
     fun onNotificationRemoved(key: String) {
         notificationsPlugin.onRemoved(key)
         timerPlugin.onRemoved(key)
+        progressPlugin.onRemoved(key)
     }
 
     /** Transient lower-capsule display for fresh notifications (see
@@ -222,7 +243,7 @@ class IslandCoordinator(context: Context) {
         val landscape = appContext.resources.configuration.orientation ==
             Configuration.ORIENTATION_LANDSCAPE
         val inOwnApp = settings.hideInOwnApp && foregroundPackage == appContext.packageName
-        controller.setSuppressed(!screenInteractive || locked || landscape || inOwnApp)
+        controller.setSuppressed(!screenInteractive || locked || landscape || inOwnApp || shadeOpen)
     }
 }
 
@@ -243,6 +264,12 @@ class IslandAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString()
         if (pkg != null) coordinator?.onForegroundPackage(pkg)
+        // Shade/QS/heads-up windows belong to SystemUI; any other window
+        // becoming active means the shade closed. Package + event type
+        // only (no window-content retrieval needed).
+        if (event != null && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            coordinator?.onShadeVisibilityChanged(pkg == "com.android.systemui")
+        }
     }
 
     override fun onInterrupt() {}

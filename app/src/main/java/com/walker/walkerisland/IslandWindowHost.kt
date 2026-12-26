@@ -82,10 +82,13 @@ fun compactSelection(
     fontScale: Float = 1f,
     camWidthDp: Float = 42f
 ): List<IslandItem> {
-    // Pinned tier first (beside the camera), then user order if set
+    // Pinned tier first (beside the camera), then active progress (a
+    // running download should always surface), then user order if set
     // (unlisted categories last), then built-in effective priority.
     val sorted = items.sortedWith(
-        compareBy<IslandItem> { if (it.pinned) 0 else 1 }
+        compareBy<IslandItem> {
+            if (it.pinned) 0 else if (it.compactCategory() == "progress") 1 else 2
+        }
             .thenBy { item ->
                 if (order == null) item.effectivePriority
                 else {
@@ -645,7 +648,7 @@ class IslandWindowHost(
     private fun restartCapsuleTimer() {
         capsuleJob?.cancel()
         capsuleJob = scope.launch {
-            delay(CAPSULE_DURATION_MS)
+            delay(settings.capsuleDurationMs.toLong().coerceIn(1_000L, 30_000L))
             dismissCurrentCapsule(open = false)
         }
     }
@@ -670,7 +673,6 @@ class IslandWindowHost(
         yForSpec(s, compactHeightPx(s)) + compactHeightPx(s) + s.dp(10f)
 
     private companion object {
-        const val CAPSULE_DURATION_MS = 4_500L
         const val MAX_QUEUED_CAPSULES = 5
     }
 

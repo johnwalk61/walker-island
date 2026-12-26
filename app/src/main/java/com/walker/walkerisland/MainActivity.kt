@@ -127,6 +127,7 @@ private fun IslandSetupScreen() {
     var hidePersistent by remember { mutableStateOf(settings.hidePersistentNotifications) }
     var notifCapsule by remember { mutableStateOf(settings.notificationCapsule) }
     var capsuleStyle by remember { mutableIntStateOf(settings.capsuleStyle) }
+    var capsuleDurationSec by remember { mutableIntStateOf(settings.capsuleDurationMs / 1000) }
     var suppressHeadsUp by remember { mutableStateOf(settings.suppressSystemHeadsUp) }
     var headsUpApplied by remember {
         mutableStateOf(
@@ -149,6 +150,7 @@ private fun IslandSetupScreen() {
     var availableUpdate by remember { mutableStateOf<AppUpdate?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var backupMessage by remember { mutableStateOf("") }
+    var testProgressPct by remember { mutableIntStateOf(0) }
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -208,6 +210,21 @@ private fun IslandSetupScreen() {
     val calendarLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> calendarGranted = granted }
+    var notifPermGranted by remember {
+        mutableStateOf(
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.POST_NOTIFICATIONS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> notifPermGranted = granted }
+    LaunchedEffect(Unit) {
+        if (!notifPermGranted) {
+            notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     var selectedCalendarIds by remember { mutableStateOf(settings.todayCalendarIds) }
     val todayCalendars = remember(calendarGranted, status) {
         if (calendarGranted) loadTodayCalendars(context) else emptyList()
@@ -217,6 +234,7 @@ private fun IslandSetupScreen() {
     var showWeather by remember { mutableStateOf(settings.showWeather) }
     var hideInOwnApp by remember { mutableStateOf(settings.hideInOwnApp) }
     var hideIcons by remember { mutableStateOf(settings.hideStatusIcons) }
+    var hideIconsAlways by remember { mutableStateOf(settings.hideStatusIconsAlways) }
     var pillHeight by remember { mutableIntStateOf(settings.compactHeightDp) }
     var showConnectivity by remember { mutableStateOf(settings.showConnectivity) }
     var pillWidth by remember { mutableIntStateOf(settings.compactWidthDp) }
@@ -232,6 +250,10 @@ private fun IslandSetupScreen() {
                 calendarGranted =
                     androidx.core.content.ContextCompat.checkSelfPermission(
                         context, android.Manifest.permission.READ_CALENDAR
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                notifPermGranted =
+                    androidx.core.content.ContextCompat.checkSelfPermission(
+                        context, android.Manifest.permission.POST_NOTIFICATIONS
                     ) == android.content.pm.PackageManager.PERMISSION_GRANTED
             }
         }
@@ -283,6 +305,16 @@ private fun IslandSetupScreen() {
                 subtitle = if (status.notifListener) "Granted ✓ — notifications & media appear on the island" else "Shows notifications and now-playing media",
                 granted = status.notifListener,
                 onClick = { openIntent(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            )
+            PermRow(
+                title = "Post notifications",
+                subtitle = if (notifPermGranted) "Granted ✓ — Walker Island's own test notifications can post" else "Optional — only affects Walker Island's own posts (island items use notification access above)",
+                granted = notifPermGranted,
+                onClick = {
+                    if (!notifPermGranted) {
+                        notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
             )
             PermRow(
                 title = "Calendar (today's events in pop-ups)",
@@ -452,6 +484,14 @@ private fun IslandSetupScreen() {
                 hideIcons = it; settings.hideStatusIcons = it
                 IslandServices.coordinator?.onHideIconsSettingChanged()
             }
+            ToggleRow(
+                "Hide status-bar icons always (back in shade)" +
+                    if (status.shizukuGranted) "" else " (needs Shizuku permission)",
+                hideIconsAlways
+            ) {
+                hideIconsAlways = it; settings.hideStatusIconsAlways = it
+                IslandServices.coordinator?.onHideIconsSettingChanged()
+            }
             }
             SettingsSection("Notifications") {
             ToggleRow("🔔 Notifications", showNotifications) {
@@ -488,6 +528,31 @@ private fun IslandSetupScreen() {
                         )
                     }
                 }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Pop-up visible time",
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    enabled = capsuleDurationSec > 1,
+                    onClick = {
+                        capsuleDurationSec -= 1
+                        settings.capsuleDurationMs = capsuleDurationSec * 1000
+                    }
+                ) { Text("−1s") }
+                Text("${capsuleDurationSec}s", style = MaterialTheme.typography.bodyMedium)
+                TextButton(
+                    enabled = capsuleDurationSec < 30,
+                    onClick = {
+                        capsuleDurationSec += 1
+                        settings.capsuleDurationMs = capsuleDurationSec * 1000
+                    }
+                ) { Text("+1s") }
             }
             }
             SettingsSection("Compact order") {
@@ -564,6 +629,20 @@ private fun IslandSetupScreen() {
                     Text("Send test notification")
                 }
             }
+            OutlinedButton(onClick = {
+                if (testProgressPct <= 0) {
+                    testProgressPct = 42
+                    sendTestProgressNotification(context, testProgressPct)
+                } else {
+                    testProgressPct += 27
+                    if (testProgressPct > 100) {
+                        testProgressPct = 0
+                        sendTestProgressNotification(context, 0)
+                    } else {
+                        sendTestProgressNotification(context, testProgressPct)
+                    }
+                }
+            }) { Text("Test progress notification") }
             Text(
                 "Walker Info data is read through its shared provider when installed" +
                     if (status.infoFound) " ✓" else " (Walker Info not installed).",
@@ -738,6 +817,7 @@ private fun UpdateAvailableDialog(update: AppUpdate, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val dialogScope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
+    var busyProgress by remember { mutableIntStateOf(-1) }
     var downloadError by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -748,8 +828,16 @@ private fun UpdateAvailableDialog(update: AppUpdate, onDismiss: () -> Unit) {
                     Text(update.notes.take(900), style = MaterialTheme.typography.bodySmall)
                 }
                 if (busy) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text("Downloading…", style = MaterialTheme.typography.bodySmall)
+                    if (busyProgress >= 0) {
+                        LinearProgressIndicator(
+                            progress = { busyProgress / 100f },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text("Downloading… $busyProgress%", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text("Downloading…", style = MaterialTheme.typography.bodySmall)
+                    }
                 }
                 downloadError?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -761,10 +849,13 @@ private fun UpdateAvailableDialog(update: AppUpdate, onDismiss: () -> Unit) {
                 enabled = !busy,
                 onClick = {
                     busy = true
+                    busyProgress = -1
                     downloadError = null
                     dialogScope.launch {
                         try {
-                            val file = UpdateChecker.download(context, update)
+                            val file = UpdateChecker.download(context, update) { pct ->
+                                busyProgress = pct
+                            }
                             val opened = UpdateChecker.openInstaller(context, file)
                             if (!opened) {
                                 downloadError =
@@ -832,6 +923,28 @@ private fun importPrefsJson(context: Context, text: String): String {
     }
     editor.apply()
     return "Imported $count settings."
+}
+
+private fun sendTestProgressNotification(context: Context, percent: Int) {
+    val nm = context.getSystemService(NotificationManager::class.java) ?: return
+    if (percent <= 0) {
+        NotificationManagerCompat.from(context).cancel(9902)
+        return
+    }
+    if (nm.getNotificationChannel("island_test") == null) {
+        nm.createNotificationChannel(
+            NotificationChannel("island_test", "Walker Island tests", NotificationManager.IMPORTANCE_DEFAULT)
+        )
+    }
+    val notif = NotificationCompat.Builder(context, "island_test")
+        .setSmallIcon(android.R.drawable.stat_sys_download)
+        .setContentTitle("Downloading update.zip")
+        .setContentText("$percent% · test progress")
+        .setOngoing(true)
+        .setProgress(100, percent, false)
+        .setCategory(android.app.Notification.CATEGORY_SERVICE)
+        .build()
+    runCatching { NotificationManagerCompat.from(context).notify(9902, notif) }
 }
 
 private fun sendTestNotification(context: Context) {
