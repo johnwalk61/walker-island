@@ -67,6 +67,7 @@ fun IslandRoot(
                     controller.touchActivity()
                     when (stage) {
                         IslandStage.Compact, IslandStage.Line -> controller.expandFocusedOrTop()
+                        IslandStage.Expanded -> controller.collapse()
                         else -> Unit
                     }
                 }
@@ -129,6 +130,13 @@ fun IslandRoot(
                             Text(it, color = Color(0xFFB0B0B0), style = MaterialTheme.typography.bodyMedium)
                         }
                     }
+                    Text(
+                        "Tap or swipe up to close",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF777777),
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
                 }
             }
         }
