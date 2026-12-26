@@ -51,7 +51,9 @@ data class IslandSpec(
     val camHeightPx: Int,
     val camTopPx: Int,
     val screenWidthPx: Int,
-    val density: Float
+    val density: Float,
+    /** Fixed compact pill width (dp), clamped to the screen at measure time. */
+    val compactWidthDp: Float = 344f
 ) {
     fun dp(value: Float): Int = (value * density).toInt()
     val camWidthDp: Float get() = camWidthPx / density
@@ -73,7 +75,8 @@ const val MAX_COMPACT_ITEMS = 6
 fun compactSelection(
     items: Collection<IslandItem>,
     budgetDp: Float = Float.MAX_VALUE,
-    order: List<String>? = null
+    order: List<String>? = null,
+    fontScale: Float = 1f
 ): List<IslandItem> {
     // Pinned tier first (beside the camera), then user order if set
     // (unlisted categories last), then built-in effective priority.
@@ -94,7 +97,7 @@ fun compactSelection(
     for (item in sorted) {
         if (item.compact.isEmpty()) continue // e.g. house: peek/expand only
         val itemCells = item.compact.size.coerceAtLeast(1)
-        val itemEst = item.compact.fold(0f) { acc, c -> acc + c.estimatedWidthDp() }
+        val itemEst = item.compact.fold(0f) { acc, c -> acc + c.estimatedWidthDp(fontScale) }
         if (out.isNotEmpty() && (out.size + 1 > MAX_COMPACT_ITEMS ||
                 cells + itemCells > MAX_COMPACT_ITEMS || estWidth + itemEst > budgetDp)
         ) continue
@@ -106,11 +109,12 @@ fun compactSelection(
     return out
 }
 
-/** Symmetric compact layout: dynamic cells split across both sides of
- *  the camera gap minimising estimated imbalance; lead/trail spacers
- *  (one is zero) mirror the narrower side so both pill sides are equal
- *  around the camera. Shared by the UI row, host width, and tap hit-
- *  mapping in the touch window. Row padding is 10dp each side. */
+/** Fixed-width compact layout: dynamic cells split across both sides
+ *  of the camera gap minimising estimated imbalance; lead/trail
+ *  spacers mirror the narrower side and outer spacers split the
+ *  remaining fixed-width slack equally, so both pill sides are equal
+ *  around the centred camera. Shared by the UI row and tap hit-mapping
+ *  in the touch window. Row padding is 10dp each side. */
 data class CompactLayout(
     val leftDyn: List<CompactCell>,
     val rightDyn: List<CompactCell>,
@@ -118,14 +122,19 @@ data class CompactLayout(
     val rightEstDp: Float,
     val leadSpacerDp: Float,
     val trailSpacerDp: Float,
-    val symmetricWidthDp: Float
+    val outerSpacerDp: Float
 )
 
-fun compactLayout(selected: List<IslandItem>, camWidthDp: Float): CompactLayout {
+fun compactLayout(
+    selected: List<IslandItem>,
+    camWidthDp: Float,
+    fontScale: Float = 1f,
+    fixedWidthDp: Float = 344f
+): CompactLayout {
     val pinnedCells = selected.filter { it.pinned }.flatMap { it.compact }
     val dynCells = selected.filter { !it.pinned }.flatMap { it.compact }
-    val pinnedEst = pinnedCells.fold(0f) { acc, c -> acc + c.estimatedWidthDp() }
-    val dynEsts = dynCells.map { it.estimatedWidthDp() }
+    val pinnedEst = pinnedCells.fold(0f) { acc, c -> acc + c.estimatedWidthDp(fontScale) }
+    val dynEsts = dynCells.map { it.estimatedWidthDp(fontScale) }
     var bestK = 0
     var bestDiff = Float.MAX_VALUE
     for (k in 0..dynEsts.size) {
@@ -140,23 +149,32 @@ fun compactLayout(selected: List<IslandItem>, camWidthDp: Float): CompactLayout 
     }
     val leftDyn = dynCells.take(bestK)
     val rightDyn = dynCells.drop(bestK)
-    val leftEst = pinnedEst + leftDyn.fold(0f) { acc, c -> acc + c.estimatedWidthDp() }
-    val rightEst = rightDyn.fold(0f) { acc, c -> acc + c.estimatedWidthDp() }
+    val leftEst = pinnedEst + leftDyn.fold(0f) { acc, c -> acc + c.estimatedWidthDp(fontScale) }
+    val rightEst = rightDyn.fold(0f) { acc, c -> acc + c.estimatedWidthDp(fontScale) }
+    // 12dp slack on each side so rendered content wider than the
+    // estimate never clips at the pill's rounded edge; outer spacers
+    // split whatever fixed-width slack remains, equally.
+    val lead = maxOf(0f, rightEst - leftEst) + 12f
+    val trail = maxOf(0f, leftEst - rightEst) + 12f
+    val outer = maxOf(
+        0f,
+        (fixedWidthDp - (20f + lead + leftEst + camWidthDp + rightEst + trail)) / 2f
+    )
     return CompactLayout(
         leftDyn = leftDyn,
         rightDyn = rightDyn,
         leftEstDp = leftEst,
         rightEstDp = rightEst,
-        leadSpacerDp = maxOf(0f, rightEst - leftEst),
-        trailSpacerDp = maxOf(0f, leftEst - rightEst),
-        symmetricWidthDp = 2f * maxOf(leftEst, rightEst) + 20f + camWidthDp
+        leadSpacerDp = lead,
+        trailSpacerDp = trail,
+        outerSpacerDp = outer
     )
 }
 
-/** Width budget (dp) for compact cell content: screen minus window
- *  margins, the camera gap, row padding and slack. */
+/** Width budget (dp) for compact cell content, derived from the fixed
+ *  pill width: minus the camera gap and row padding. */
 fun compactBudgetDp(spec: IslandSpec): Float =
-    spec.screenWidthPx / spec.density - 16f - spec.camWidthDp - 32f
+    spec.compactWidthDp - spec.camWidthDp - 20f
 
 /** Owns the overlay window: one ComposeView in a TYPE_APPLICATION_OVERLAY
  *  window whose width follows the island stage and stays centred on the
@@ -177,6 +195,9 @@ class IslandWindowHost(
     override val viewModelStore: ViewModelStore get() = store
 
     private val windowManager = context.getSystemService(WindowManager::class.java)
+
+    private val fontScale: Float
+        get() = context.resources.configuration.fontScale
 
     val spec = MutableStateFlow(computeSpec())
     val compactHeightDp = MutableStateFlow(settings.compactHeightDp)
@@ -216,7 +237,10 @@ class IslandWindowHost(
                     camHeightPx = minOf(rect.width(), rect.height()),
                     camTopPx = rect.top,
                     screenWidthPx = bounds.width(),
-                    density = density
+                    density = density,
+                    compactWidthDp = minOf(
+                        settings.compactWidthDp.toFloat(), bounds.width() / density - 24f
+                    )
                 )
             } else {
                 val statusTop = metrics.windowInsets
@@ -228,7 +252,10 @@ class IslandWindowHost(
                     camHeightPx = (28 * density).toInt(),
                     camTopPx = statusTop,
                     screenWidthPx = bounds.width(),
-                    density = density
+                    density = density,
+                    compactWidthDp = minOf(
+                        settings.compactWidthDp.toFloat(), bounds.width() / density - 24f
+                    )
                 )
             }
         }.getOrDefault(
@@ -239,7 +266,11 @@ class IslandWindowHost(
                 camHeightPx = (28 * density).toInt(),
                 camTopPx = (28 * density).toInt(),
                 screenWidthPx = context.resources.displayMetrics.widthPixels,
-                density = density
+                density = density,
+                compactWidthDp = minOf(
+                    settings.compactWidthDp.toFloat(),
+                    context.resources.displayMetrics.widthPixels / density - 24f
+                )
             )
         )
     }
@@ -500,20 +531,9 @@ class IslandWindowHost(
         val items = controller.items.value.values
         val widthDp = when (stage) {
             IslandStage.Hidden -> s.camWidthDp
-            IslandStage.Compact -> {
-                val selected = compactSelection(items, compactBudgetDp(s), settings.compactOrder)
-                val cells = selected.sumOf { it.compact.size.coerceAtLeast(1) }
-                // Symmetric width: both pill sides mirror around the
-                // centred camera (lead/trail spacers in the row absorb
-                // the imbalance); the cell-width setting widens beyond.
-                val layout = compactLayout(selected, s.camWidthDp)
-                val contentMinDp = s.camWidthDp + 20f + selected.flatMap { it.compact }
-                    .fold(0f) { acc, cell -> acc + cell.estimatedWidthDp() }
-                val widthDp = layout.symmetricWidthDp +
-                    cells * (settings.compactCellDp.toFloat() - 58f)
-                widthDp.coerceAtLeast(contentMinDp)
-                    .coerceAtMost(s.screenWidthPx / s.density - 16f)
-            }
+            // Fixed width (clamped to the screen in the spec): the pill
+            // never resizes with content; spacers inside absorb slack.
+            IslandStage.Compact -> s.compactWidthDp
             IslandStage.Line -> min(360f, s.screenWidthPx / s.density - 24f)
             IslandStage.Expanded -> min(368f, s.screenWidthPx / s.density - 24f)
         }
@@ -659,10 +679,10 @@ class IslandWindowHost(
         }
         val s = spec.value
         val selected = compactSelection(
-            controller.items.value.values, compactBudgetDp(s), settings.compactOrder
+            controller.items.value.values, compactBudgetDp(s), settings.compactOrder, fontScale
         )
         if (selected.isEmpty()) return
-        val layout = compactLayout(selected, s.camWidthDp)
+        val layout = compactLayout(selected, s.camWidthDp, fontScale, s.compactWidthDp)
         val xDp = xPx / s.density
         val pinnedItems = selected.filter { it.pinned }
         val dynItems = selected.filter { !it.pinned }
@@ -674,7 +694,7 @@ class IslandWindowHost(
         val gapAfter = leftPairs.size + pinnedPairs.size
         // Nearest estimated cell centre wins (robust to estimate drift);
         // taps inside the camera gap fall back to the top item.
-        var cursor = 10f + layout.leadSpacerDp
+        var cursor = 10f + layout.outerSpacerDp + layout.leadSpacerDp
         var hit: IslandItem? = null
         var bestDist = Float.MAX_VALUE
         var gapLeft = -1f
@@ -685,7 +705,7 @@ class IslandWindowHost(
                 cursor += s.camWidthDp
                 gapRight = cursor
             }
-            val w = cell.estimatedWidthDp()
+            val w = cell.estimatedWidthDp(fontScale)
             val centre = cursor + w / 2f
             val dist = if (xDp < centre) centre - xDp else xDp - centre
             if (dist < bestDist) {

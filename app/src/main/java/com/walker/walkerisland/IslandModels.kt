@@ -40,11 +40,12 @@ data class CompactCell(
 
 /** Rough intrinsic width estimate (dp) used for compact budget/window
  *  sizing, symmetric layout, and tap hit-mapping: icon slot + spacer +
- *  ~8dp per text char + cell padding. */
-fun CompactCell.estimatedWidthDp(): Float {
-    val iconDp = if (iconBitmap != null || !iconText.isNullOrBlank()) 20f else 0f
+ *  ~8dp per text char + cell padding. Icon/text are sp-sized, so those
+ *  parts scale with the system font scale. */
+fun CompactCell.estimatedWidthDp(fontScale: Float = 1f): Float {
+    val iconDp = if (iconBitmap != null || !iconText.isNullOrBlank()) 20f * fontScale else 0f
     val spacerDp = if (iconDp > 0f && !text.isNullOrBlank()) 5f else 0f
-    return iconDp + spacerDp + (text?.length ?: 0) * 8f + 10f
+    return iconDp + spacerDp + (text?.length ?: 0) * 8f * fontScale + 10f
 }
 
 /** A transient notification shown in the lower capsule window (below the
@@ -371,9 +372,11 @@ class IslandSettings(context: Context) {
     var showConnectivity: Boolean
         get() = prefs.getBoolean("show_connectivity", true)
         set(v) = prefs.edit().putBoolean("show_connectivity", v).apply()
-    var compactCellDp: Int
-        get() = prefs.getInt("compact_cell_dp", 58)
-        set(v) = prefs.edit().putInt("compact_cell_dp", v).apply()
+    /** Fixed compact pill width in dp (clamped to the screen in the
+     *  host spec); the pill no longer resizes with content. */
+    var compactWidthDp: Int
+        get() = prefs.getInt("compact_width_dp", 344)
+        set(v) = prefs.edit().putInt("compact_width_dp", v).apply()
     var hideStatusIcons: Boolean
         get() = prefs.getBoolean("hide_status_icons", false)
         set(v) = prefs.edit().putBoolean("hide_status_icons", v).apply()

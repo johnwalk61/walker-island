@@ -149,7 +149,7 @@ private fun IslandSetupScreen() {
     var hideIcons by remember { mutableStateOf(settings.hideStatusIcons) }
     var pillHeight by remember { mutableIntStateOf(settings.compactHeightDp) }
     var showConnectivity by remember { mutableStateOf(settings.showConnectivity) }
-    var cellWidth by remember { mutableIntStateOf(settings.compactCellDp) }
+    var pillWidth by remember { mutableIntStateOf(settings.compactWidthDp) }
     var opacity by remember { mutableIntStateOf(settings.islandOpacityPct) }
     var offsetX by remember { mutableIntStateOf(settings.camOffsetXDp) }
     var offsetY by remember { mutableIntStateOf(settings.camOffsetYDp) }
@@ -449,8 +449,8 @@ private fun IslandSetupScreen() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            OffsetRow("Cell width (pill length per item)", cellWidth, 40, 76) { v ->
-                cellWidth = v; settings.compactCellDp = v; IslandServices.coordinator?.refreshSpec()
+            OffsetRow("Pill width (fixed)", pillWidth, 280, 400) { v ->
+                pillWidth = v; settings.compactWidthDp = v; IslandServices.coordinator?.refreshSpec()
             }
             OffsetRow("Pill height offset (0 = auto)", pillHeight, -60, 80) { v ->
                 pillHeight = v; settings.compactHeightDp = v; IslandServices.coordinator?.refreshSpec()

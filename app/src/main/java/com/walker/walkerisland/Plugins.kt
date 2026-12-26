@@ -126,6 +126,47 @@ class TimeBatteryPlugin(private val settings: IslandSettings) : IslandPlugin {
                     CompactCell("time.cell", text = clockText())
                 ),
                 line = LineContent(iconText = "🕐", start = clockText(), end = dateText()),
+                // Tap the clock: time/date pop-up with today's upcoming
+                // events (the "touch popup with the time").
+                expanded = ExpandedContent {
+                    Column {
+                        Text(
+                            clockText(),
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Text(
+                            dateText(),
+                            color = Color(0xFFB0B0B0),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        val events = TodayEvents.upcomingTodayEvents(c.context)
+                        if (events.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "Today",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                            events.take(6).forEach { ev ->
+                                Text(
+                                    ev.displayLabel(),
+                                    color = Color(0xFFD6D6D6),
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                            if (events.size > 6) {
+                                Text(
+                                    "+${events.size - 6} more today",
+                                    color = Color(0xFF888888),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+                },
                 onOpen = null
             )
         )
