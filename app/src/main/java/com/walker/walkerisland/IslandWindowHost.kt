@@ -69,16 +69,18 @@ const val MAX_COMPACT_ITEMS = 6
 
 /** Compact-stage selection, shared by host (width) and UI (cells):
  *  pinned items first (next to the camera), then by priority (or the
- *  user's compact order), up to [MAX_COMPACT_ITEMS] items/cells, and —
- *  when [budgetDp] is given — only while the estimated content width
- *  fits the budget. Items that don't fit are skipped (later, narrower
- *  ones may still fit) so the pill shows fewer readable cells instead
- *  of ellipsizing every cell. The first item is always admitted. */
+ *  user's compact order), up to [MAX_COMPACT_ITEMS] items/cells, and
+ *  only while the symmetric layout (lead/trail spacers mirroring the
+ *  narrower side) fits [fixedWidthDp] — items that don't fit are
+ *  skipped (later, narrower ones may still fit) so the pill shows
+ *  fewer readable cells instead of clipping icons at the edge. The
+ *  first item is always admitted. */
 fun compactSelection(
     items: Collection<IslandItem>,
-    budgetDp: Float = Float.MAX_VALUE,
+    fixedWidthDp: Float = Float.MAX_VALUE,
     order: List<String>? = null,
-    fontScale: Float = 1f
+    fontScale: Float = 1f,
+    camWidthDp: Float = 42f
 ): List<IslandItem> {
     // Pinned tier first (beside the camera), then user order if set
     // (unlisted categories last), then built-in effective priority.
@@ -94,18 +96,21 @@ fun compactSelection(
             .thenBy { it.effectivePriority }
     )
     var cells = 0
-    var estWidth = 0f
     val out = mutableListOf<IslandItem>()
     for (item in sorted) {
         if (item.compact.isEmpty()) continue // e.g. house: peek/expand only
         val itemCells = item.compact.size.coerceAtLeast(1)
-        val itemEst = item.compact.fold(0f) { acc, c -> acc + c.estimatedWidthDp(fontScale) }
-        if (out.isNotEmpty() && (out.size + 1 > MAX_COMPACT_ITEMS ||
-                cells + itemCells > MAX_COMPACT_ITEMS || estWidth + itemEst > budgetDp)
-        ) continue
+        if (out.isNotEmpty()) {
+            if (out.size + 1 > MAX_COMPACT_ITEMS ||
+                cells + itemCells > MAX_COMPACT_ITEMS
+            ) continue
+            val layout = compactLayout(out + item, camWidthDp, fontScale, fixedWidthDp)
+            val required = 20f + layout.leadSpacerDp + layout.leftEstDp + camWidthDp +
+                layout.rightEstDp + layout.trailSpacerDp
+            if (required > fixedWidthDp) continue
+        }
         out += item
         cells += itemCells
-        estWidth += itemEst
         if (cells >= MAX_COMPACT_ITEMS || out.size >= MAX_COMPACT_ITEMS) break
     }
     return out
@@ -173,10 +178,8 @@ fun compactLayout(
     )
 }
 
-/** Width budget (dp) for compact cell content, derived from the fixed
- *  pill width: minus the camera gap and row padding. */
-fun compactBudgetDp(spec: IslandSpec): Float =
-    spec.compactWidthDp - spec.camWidthDp - 20f
+/** Compact admission fits against the fixed pill width directly
+ *  (see compactSelection); no separate budget helper needed. */
 
 /** Owns the overlay window: one ComposeView in a TYPE_APPLICATION_OVERLAY
  *  window whose width follows the island stage and stays centred on the
@@ -432,9 +435,13 @@ class IslandWindowHost(
         touchParams = tParams
         runCatching { windowManager.addView(tView, tParams) }
             .onFailure { android.util.Log.w("WalkerIsland", "touch window addView failed: ${it.message}") }
-        tView.visibility = when (controller.stage.value) {
-            IslandStage.Compact, IslandStage.Line -> View.VISIBLE
-            else -> View.GONE
+        // Visible in every non-hidden stage: in Expanded it shrinks to
+        // the camera-row strip (compact height) so taps on the camera
+        // hole itself still register (draw-window hole taps fall through).
+        tView.visibility = if (controller.stage.value == IslandStage.Hidden) {
+            View.GONE
+        } else {
+            View.VISIBLE
         }
         // Lower capsule window: transient notification popups below the
         // island pill (queued, a few seconds each, tap opens). Separate
@@ -562,11 +569,7 @@ class IslandWindowHost(
             tParams.height = compactHeightPx(s)
             tParams.x = params.x
             tParams.y = params.y
-            tView.visibility = if (stage == IslandStage.Compact || stage == IslandStage.Line) {
-                View.VISIBLE
-            } else {
-                View.GONE
-            }
+            tView.visibility = if (stage == IslandStage.Hidden) View.GONE else View.VISIBLE
             runCatching { windowManager.updateViewLayout(tView, tParams) }
         }
         // Capsule: keep it glued below the pill; suspend it (re-queue at
@@ -686,13 +689,20 @@ class IslandWindowHost(
      *  padding, or outside Compact fall back to the top item. Segment
      *  boundaries use the same estimates as the symmetric layout. */
     private fun handlePillTap(xPx: Float) {
-        if (controller.stage.value != IslandStage.Compact) {
-            controller.expandFocusedOrTop()
-            return
+        when (controller.stage.value) {
+            IslandStage.Expanded -> {
+                controller.collapse()
+                return
+            }
+            IslandStage.Compact -> Unit
+            else -> {
+                controller.expandFocusedOrTop()
+                return
+            }
         }
         val s = spec.value
         val selected = compactSelection(
-            controller.items.value.values, compactBudgetDp(s), settings.compactOrder, fontScale
+            controller.items.value.values, s.compactWidthDp, settings.compactOrder, fontScale, s.camWidthDp
         )
         if (selected.isEmpty()) return
         val layout = compactLayout(selected, s.camWidthDp, fontScale, s.compactWidthDp)

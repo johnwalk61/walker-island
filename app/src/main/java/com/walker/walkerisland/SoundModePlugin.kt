@@ -107,7 +107,7 @@ class SoundModePlugin(private val settings: IslandSettings) : IslandPlugin {
         c.publish(
             IslandItem(
                 key = "soundmode",
-                priority = IslandPriority.CONNECTIVITY,
+                priority = IslandPriority.DEFAULT,
                 compact = listOf(CompactCell("soundmode.cell", iconText = icon)),
                 line = LineContent(iconText = icon, start = modeName, end = filterName),
                 expanded = ExpandedContent {

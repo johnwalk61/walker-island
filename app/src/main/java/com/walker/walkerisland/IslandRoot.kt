@@ -234,7 +234,7 @@ private fun CompactRow(
 ) {
     val camWidthDp = spec.camWidthDp
     val fontScale = LocalContext.current.resources.configuration.fontScale
-    val selected = compactSelection(items, compactBudgetDp(spec), order, fontScale)
+    val selected = compactSelection(items, spec.compactWidthDp, order, fontScale, spec.camWidthDp)
     val pinnedCells = selected.filter { it.pinned }.flatMap { it.compact }
     // Symmetric sides around the centred camera: dynamic cells split
     // across both sides of the gap; lead/trail spacers mirror the
