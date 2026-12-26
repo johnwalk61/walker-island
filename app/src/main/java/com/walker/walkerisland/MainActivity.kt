@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -113,6 +115,16 @@ private fun readStatus(context: Context): PermStatus {
         shizukuRunning = StatusBarHider.isRunning(),
         shizukuGranted = StatusBarHider.hasPermission()
     )
+}
+
+private enum class SetupSection(val label: String) {
+    Permissions("Permissions"),
+    WhatToShow("What to show"),
+    Notifications("Notifications"),
+    CompactOrder("Compact order"),
+    PillCamera("Pill & camera"),
+    UpdatesBackup("Updates & backup"),
+    Test("Test")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -243,6 +255,8 @@ private fun IslandSetupScreen() {
     var opacity by remember { mutableIntStateOf(settings.islandOpacityPct) }
     var offsetX by remember { mutableIntStateOf(settings.camOffsetXDp) }
     var offsetY by remember { mutableIntStateOf(settings.camOffsetYDp) }
+    var section by remember { mutableStateOf<SetupSection?>(null) }
+    BackHandler(enabled = section != null) { section = null }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -271,20 +285,66 @@ private fun IslandSetupScreen() {
 
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text("Walker Island") })
+            TopAppBar(
+                title = { Text(section?.label ?: "Walker Island") },
+                navigationIcon = {
+                    if (section != null) {
+                        TextButton(onClick = { section = null }) { Text("←") }
+                    }
+                }
+            )
         }
     ) { padding ->
+        key(section) {
         Column(
             Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                "A Dynamic Island for Android: a pill around your camera showing time, battery, notifications, media, flashlight, Walker Climate weather and Walker Info house status. Tap the pill to expand, swipe down to expand, swipe up inside expanded to collapse.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            SettingsSection("Permissions") {
+            if (section == null) {
+                Text(
+                    "A Dynamic Island for Android: a pill around your camera showing time, battery, notifications, media, flashlight, Walker Climate weather and Walker Info house status. Tap the pill to expand, swipe down to expand, swipe up inside expanded to collapse.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            when (section) {
+                null -> {
+                    val sectionRows = listOf(
+                        SetupSection.Permissions to "Grants, calendar access and calendar picker",
+                        SetupSection.WhatToShow to "Items shown on the pill",
+                        SetupSection.Notifications to "Capsule, heads-up suppression and pop-up timing",
+                        SetupSection.CompactOrder to "Priority order when space is tight",
+                        SetupSection.PillCamera to "Width, height, position and opacity",
+                        SetupSection.UpdatesBackup to "GitHub updates and settings backup",
+                        SetupSection.Test to "Peek and notification tests"
+                    )
+                    sectionRows.forEach { (sec, subtitle) ->
+                        Card(
+                            Modifier.fillMaxWidth().clickable { section = sec }
+                        ) {
+                            Row(
+                                Modifier.padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        sec.label,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text("›", style = MaterialTheme.typography.titleLarge)
+                            }
+                        }
+                    }
+                }
+                SetupSection.Permissions -> {
             PermRow(
                 title = "Display over other apps",
                 subtitle = if (status.overlay) "Granted ✓" else "Required for the island overlay",
@@ -431,7 +491,7 @@ private fun IslandSetupScreen() {
             )
 
             }
-            SettingsSection("What to show") {
+            SetupSection.WhatToShow -> {
             ToggleRow("🕐 Time next to the camera", showTime) {
                 showTime = it; settings.showTime = it; IslandServices.coordinator?.refreshAll()
             }
@@ -539,7 +599,7 @@ private fun IslandSetupScreen() {
                 IslandServices.coordinator?.onHideIconsSettingChanged()
             }
             }
-            SettingsSection("Notifications") {
+            SetupSection.Notifications -> {
             ToggleRow("🔔 Notifications", showNotifications) {
                 showNotifications = it; settings.showNotifications = it; IslandServices.coordinator?.refreshAll()
             }
@@ -601,7 +661,7 @@ private fun IslandSetupScreen() {
                 ) { Text("+1s") }
             }
             }
-            SettingsSection("Compact order") {
+            SetupSection.CompactOrder -> {
             Text(
                 "Items higher up win a compact slot first; clock and battery always hug the camera.",
                 style = MaterialTheme.typography.bodySmall,
@@ -643,7 +703,7 @@ private fun IslandSetupScreen() {
             }) { Text("Reset order") }
 
             }
-            SettingsSection("Pill & camera") {
+            SetupSection.PillCamera -> {
             Text(
                 "Nudge the pill if it doesn't centre on your camera. Changes apply immediately.",
                 style = MaterialTheme.typography.bodySmall,
@@ -666,7 +726,7 @@ private fun IslandSetupScreen() {
             }
 
             }
-            SettingsSection("Test", initiallyExpanded = false) {
+            SetupSection.Test -> {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(onClick = { IslandServices.coordinator?.testPeek() }) {
                     Text("Peek test island")
@@ -697,7 +757,7 @@ private fun IslandSetupScreen() {
             )
 
             }
-            SettingsSection("Updates & backup") {
+            SetupSection.UpdatesBackup -> {
             Text(
                 "Installed v${UpdateChecker.installedVersion(context)}" +
                     if (updateStatus.isNotBlank()) " — $updateStatus" else "",
@@ -750,7 +810,9 @@ private fun IslandSetupScreen() {
                 UpdateAvailableDialog(availableUpdate!!) { showUpdateDialog = false }
             }
             }
+            }
             Spacer(Modifier.height(24.dp))
+        }
         }
     }
 }
@@ -803,34 +865,7 @@ private fun compactCategoryLabel(cat: String): String = when (cat) {
 }
 
 /** Collapsible settings section: tap the header to expand/collapse. */
-@Composable
-private fun SettingsSection(
-    title: String,
-    initiallyExpanded: Boolean = true,
-    content: @Composable () -> Unit
-) {
-    var expanded by remember { mutableStateOf(initiallyExpanded) }
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth()
-                .clickable { expanded = !expanded }
-                .padding(vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                if (expanded) "▾" else "▸",
-                style = MaterialTheme.typography.bodyLarge
-            )
-        }
-        if (expanded) content()
-    }
-}
+// Settings sections are separate screens now (see SetupSection + when below).
 
 @Composable
 private fun ToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
