@@ -49,7 +49,8 @@ fun IslandRoot(
     opacityPct: StateFlow<Int>,
     compactOrder: StateFlow<List<String>?>,
     spreadCompactIcons: StateFlow<Boolean>,
-    onOpenItem: (IslandItem) -> Unit
+    onOpenItem: (IslandItem) -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     val stage by controller.stage.collectAsState()
     val items by controller.items.collectAsState()
@@ -91,18 +92,8 @@ fun IslandRoot(
             .pointerInput(stage, focusedKey, items) {
                 detectTapGestures(
                     onLongPress = {
-                        if (stage == IslandStage.Expanded) {
-                            controller.snoozeFocused()
-                        } else {
-                            val candidates = items.values.filter {
-                                it.onOpen != null || it.sourcePackage != null
-                            }
-                            val target = candidates.filter { !it.pinned }
-                                .minByOrNull { it.effectivePriority }
-                                ?: candidates.minByOrNull { it.effectivePriority }
-                                ?: focused
-                            target?.let(onOpenItem)
-                        }
+                        // Long-press anywhere on the island opens Walker Island settings.
+                        onOpenSettings()
                     },
                     onTap = {
                         controller.touchActivity()
@@ -219,13 +210,25 @@ fun IslandRoot(
                             Text(it, color = Color(0xFFB0B0B0), style = MaterialTheme.typography.bodyMedium)
                         }
                     }
-                    Text(
-                        "Tap or swipe up to close",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF777777),
-                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Tap or swipe up to close · Hold for settings",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF777777)
+                        )
+                        if (item != null) {
+                            androidx.compose.material3.TextButton(
+                                onClick = { controller.snoozeFocused() },
+                                modifier = Modifier.padding(start = 8.dp)
+                            ) {
+                                Text("Snooze 15m", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
                 }
             }
         }

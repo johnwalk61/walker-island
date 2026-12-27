@@ -349,7 +349,8 @@ class IslandWindowHost(
                         opacityPct = islandOpacityPct,
                         compactOrder = compactOrder,
                         spreadCompactIcons = spreadCompactIcons,
-                        onOpenItem = { item -> openItemTarget(item) }
+                        onOpenItem = { item -> openItemTarget(item) },
+                        onOpenSettings = { openSettings() }
                     )
                 }
             }
@@ -394,7 +395,7 @@ class IslandWindowHost(
                         .pointerInput(Unit) {
                             detectTapGestures(
                                 onLongPress = {
-                                    controller.topOpenableItem()?.let { openItemTarget(it) }
+                                    openSettings()
                                 },
                                 onTap = { offset ->
                                     controller.touchActivity()
@@ -952,6 +953,17 @@ class IslandWindowHost(
         } else {
             controller.expandFocusedOrTop()
         }
+    }
+
+    private fun openSettings() {
+        controller.collapse()
+        val intent = Intent(context, MainActivity::class.java).addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+        )
+        runCatching { context.startActivity(intent) }
+            .onFailure { android.util.Log.w("WalkerIsland", "open settings failed: ${it.message}") }
     }
 
     private fun openItemTarget(item: IslandItem) {
