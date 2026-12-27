@@ -407,18 +407,18 @@ fun NotificationCapsuleContent(
                 Column(Modifier.weight(1f)) {
                     Text(
                         c.title,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     if (c.text.isNotBlank() && style == 0) {
                         Text(
                             c.text,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFB0B0B0),
-                            maxLines = 1,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFFD6D6D6),
+                            maxLines = 4,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -446,9 +446,9 @@ fun NotificationCapsuleContent(
             val more = if (c.todayEvents.size > 2) " · +${c.todayEvents.size - 2} more" else ""
             Text(
                 "🗓 Today: $shown$more",
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp()),
                 color = Color(0xFFD6D6D6),
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
         }

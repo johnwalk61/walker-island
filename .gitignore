@@ -5,3 +5,4 @@ keystore.properties
 signing/*.jks
 .idea/
 *.iml
+.kotlin/

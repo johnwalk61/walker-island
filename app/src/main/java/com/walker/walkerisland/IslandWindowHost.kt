@@ -700,7 +700,11 @@ class IslandWindowHost(
     private fun restartCapsuleTimer() {
         capsuleJob?.cancel()
         capsuleJob = scope.launch {
-            delay(settings.capsuleDurationMs.toLong().coerceIn(1_000L, 30_000L))
+            // Long messages get extra reading time (+1s per ~180 chars,
+            // capped at 30s total) on top of the configured duration.
+            val base = settings.capsuleDurationMs.toLong().coerceIn(1_000L, 30_000L)
+            val extra = ((capsuleState.value?.text?.length ?: 0) / 180) * 1_000L
+            delay(minOf(base + extra, 30_000L))
             dismissCurrentCapsule(open = false)
         }
     }

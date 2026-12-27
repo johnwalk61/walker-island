@@ -152,6 +152,8 @@ class IslandCoordinator(context: Context) {
         updateStatusBarIcons()
     }
 
+    fun shadeIsOpen(): Boolean = shadeOpen
+
     fun onHideIconsSettingChanged() {
         updateStatusBarIcons()
     }
@@ -282,26 +284,60 @@ class IslandAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString()
         if (pkg != null) coordinator?.onForegroundPackage(pkg)
-        // Shade/QS/heads-up windows belong to SystemUI; any other window
-        // becoming active means the shade closed. Package + event type
-        // only (no window-content retrieval needed).
-        if (event != null && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            val cls = event.className?.toString().orEmpty()
-            if (pkg == "com.android.systemui") {
-                android.util.Log.d(
-                    "WalkerIsland",
-                    "systemui window-state: class=$cls windowId=${event.windowId}"
-                )
+        val c = coordinator ?: return
+        when (event?.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                // SystemUI window-state changes also fire for transient
+                // surfaces (status-bar relayouts, volume, ...), all with
+                // FrameLayout roots, so class alone false-fires. The shade
+                // only counts as open when its notification content is
+                // actually on screen (see isShadeOpenNow).
+                val open = pkg == "com.android.systemui" && isShadeOpenNow()
+                c.onShadeVisibilityChanged(open)
             }
-            // Only panel-like SystemUI windows count as shade: transient
-            // SystemUI surfaces (volume dialog etc.) must not stick the
-            // island hidden, since their dismissal may not re-fire a
-            // window-state-changed event for the underlying app.
-            val shadeLike = pkg == "com.android.systemui" && (
-                cls.contains("Panel") || cls.contains("Shade") ||
-                    cls == "android.widget.FrameLayout"
-                )
-            coordinator?.onShadeVisibilityChanged(shadeLike)
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                // Re-check during the pull/close animation so the island
+                // hides/reappears as the panel content crosses the screen.
+                if (c.shadeIsOpen()) c.onShadeVisibilityChanged(isShadeOpenNow())
+            }
+        }
+    }
+
+    /** True only when the shade window's ScrollView has a child (a
+     *  notification card) actually visible on screen. With the shade
+     *  closed the panel content is translated off-screen (bottom <= 0 or
+     *  not visible), even though the shade window/root always exists.
+     *  Only structure/bounds are read, never content. */
+    private fun isShadeOpenNow(): Boolean {
+        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return false
+        val obtained = mutableListOf<android.view.accessibility.AccessibilityNodeInfo>()
+        try {
+            if (root.packageName?.toString() != "com.android.systemui") return false
+            val screenH = resources.displayMetrics.heightPixels
+            fun search(node: android.view.accessibility.AccessibilityNodeInfo, depth: Int): Boolean {
+                val cls = node.className?.toString().orEmpty()
+                if (cls.contains("ScrollView")) {
+                    for (i in 0 until node.childCount) {
+                        val child = node.getChild(i) ?: continue
+                        obtained += child
+                        val b = android.graphics.Rect()
+                        child.getBoundsInScreen(b)
+                        if (child.isVisibleToUser && b.bottom > 0 && b.top < screenH) return true
+                    }
+                    return false
+                }
+                if (depth >= 3) return false
+                for (i in 0 until node.childCount) {
+                    val child = node.getChild(i) ?: continue
+                    obtained += child
+                    if (search(child, depth + 1)) return true
+                }
+                return false
+            }
+            return search(root, 0)
+        } finally {
+            obtained.forEach { runCatching { it.recycle() } }
+            runCatching { root.recycle() }
         }
     }
 
