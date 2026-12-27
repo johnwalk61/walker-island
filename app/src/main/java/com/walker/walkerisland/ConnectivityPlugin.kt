@@ -137,6 +137,7 @@ class ConnectivityPlugin(private val settings: IslandSettings) : IslandPlugin {
         hotspotOn = isWifiApEnabled(context)
         ctx.scope.launch {
             while (true) {
+                refreshWifiInfo()
                 publish()
                 delay(60_000L)
             }
@@ -156,6 +157,26 @@ class ConnectivityPlugin(private val settings: IslandSettings) : IslandPlugin {
     }
 
     override fun refresh() = publish()
+
+    /** Re-reads the active Wi-Fi network's info. The SSID only appears once
+     *  location is granted, and a capabilities callback won't fire for that
+     *  change, so this picks it up on the next minute tick. */
+    private fun refreshWifiInfo() {
+        val cm = ctx?.context?.getSystemService(ConnectivityManager::class.java) ?: return
+        val network = runCatching { cm.activeNetwork }.getOrNull() ?: return
+        val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull() ?: return
+        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return
+        (caps.transportInfo as? WifiInfo)?.let { info ->
+            wifiSsid = info.ssid?.trim('"')?.takeIf { it.isNotBlank() && !it.startsWith("<unknown") }
+            wifiRssi = info.rssi
+            wifiFrequencyMhz = info.frequency
+        }
+    }
+
+    private fun hasLocationGrant(context: Context): Boolean =
+        androidx.core.content.ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.ACCESS_FINE_LOCATION
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
     private fun isWifiApEnabled(context: Context): Boolean = runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -179,8 +200,11 @@ class ConnectivityPlugin(private val settings: IslandSettings) : IslandPlugin {
         return "$label · $rssi dBm"
     }
 
+    @Volatile private var locationGranted = false
+
     private fun publish() {
         val c = ctx ?: return
+        locationGranted = hasLocationGrant(c.context)
         if (!settings.showConnectivity) {
             c.clear("connectivity")
             c.clear("hotspot")
@@ -250,6 +274,12 @@ class ConnectivityPlugin(private val settings: IslandSettings) : IslandPlugin {
                                     color = Color.White
                                 )
                                 DetailLine("Status", if (noInternet) "Connected · no internet" else "Connected · internet OK")
+                                if (wifiSsid == null) {
+                                    DetailLine(
+                                        "Network name",
+                                        if (locationGranted) "hidden by this network" else "grant location in Island setup"
+                                    )
+                                }
                                 wifiRssi?.let { DetailLine("Signal", signalLabel()) }
                                 wifiFrequencyMhz?.let { f ->
                                     DetailLine("Band", if (f >= 5200) "5 GHz" else if (f > 0) "2.4 GHz" else "—")

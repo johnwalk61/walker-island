@@ -84,7 +84,8 @@ class MainActivity : ComponentActivity() {
 
 private data class PermStatus(val overlay: Boolean, val accessibility: Boolean, val notifListener: Boolean,
                               val batteryOk: Boolean, val climateFound: Boolean, val infoFound: Boolean,
-                              val shizukuInstalled: Boolean, val shizukuRunning: Boolean, val shizukuGranted: Boolean)
+                              val shizukuInstalled: Boolean, val shizukuRunning: Boolean, val shizukuGranted: Boolean,
+                              val locationGranted: Boolean)
 
 private fun readStatus(context: Context): PermStatus {
     val overlay = Settings.canDrawOverlays(context)
@@ -113,7 +114,10 @@ private fun readStatus(context: Context): PermStatus {
         infoFound = installed("com.walker.walkerinfo"),
         shizukuInstalled = StatusBarHider.isInstalled(context),
         shizukuRunning = StatusBarHider.isRunning(),
-        shizukuGranted = StatusBarHider.hasPermission()
+        shizukuGranted = StatusBarHider.hasPermission(),
+        locationGranted = androidx.core.content.ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.ACCESS_FINE_LOCATION
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
     )
 }
 
@@ -447,6 +451,20 @@ private fun IslandSetupScreen() {
                     }
                 }
             }
+            PermRow(
+                title = "Location (Wi-Fi network name)",
+                subtitle = if (status.locationGranted) "Granted ✓ — the Wi-Fi popup shows the network name"
+                    else "Android hides the Wi-Fi name without location access; Island never uses your location",
+                granted = status.locationGranted,
+                onClick = {
+                    openIntent(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                    )
+                }
+            )
             PermRow(
                 title = "Battery unrestricted",
                 subtitle = if (status.batteryOk) "Unrestricted ✓" else "Recommended so Android doesn't kill the island",
