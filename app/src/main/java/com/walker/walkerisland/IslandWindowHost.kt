@@ -80,7 +80,8 @@ fun compactSelection(
     fixedWidthDp: Float = Float.MAX_VALUE,
     order: List<String>? = null,
     fontScale: Float = 1f,
-    camWidthDp: Float = 42f
+    camWidthDp: Float = 42f,
+    spread: Boolean = true
 ): List<IslandItem> {
     // Pinned tier first (beside the camera), then active progress (a
     // running download should always surface), then user order if set
@@ -107,10 +108,18 @@ fun compactSelection(
             if (out.size + 1 > MAX_COMPACT_ITEMS ||
                 cells + itemCells > MAX_COMPACT_ITEMS
             ) continue
-            val layout = compactLayout(out + item, camWidthDp, fontScale, fixedWidthDp)
-            val required = 20f + layout.leadSpacerDp + layout.leftEstDp + camWidthDp +
-                layout.rightEstDp + layout.trailSpacerDp
-            if (required > fixedWidthDp) continue
+            val layout = compactLayout(out + item, camWidthDp, fontScale, fixedWidthDp, spread)
+            val fits = if (spread) {
+                // Each side has its own fixed half of the pill; only that
+                // side's own width matters (no mirrored slack needed).
+                layout.leftEstDp <= layout.sideWidthDp &&
+                    layout.rightEstDp <= layout.sideWidthDp
+            } else {
+                val required = 20f + layout.leadSpacerDp + layout.leftEstDp + camWidthDp +
+                    layout.rightEstDp + layout.trailSpacerDp
+                required <= fixedWidthDp
+            }
+            if (!fits) continue
         }
         out += item
         cells += itemCells
@@ -142,26 +151,57 @@ fun compactLayout(
     selected: List<IslandItem>,
     camWidthDp: Float,
     fontScale: Float = 1f,
-    fixedWidthDp: Float = 344f
+    fixedWidthDp: Float = 344f,
+    spread: Boolean = false
 ): CompactLayout {
     val pinnedCells = selected.filter { it.pinned }.flatMap { it.compact }
     val dynCells = selected.filter { !it.pinned }.flatMap { it.compact }
     val pinnedEst = pinnedCells.fold(0f) { acc, c -> acc + c.estimatedWidthDp(fontScale) }
     val dynEsts = dynCells.map { it.estimatedWidthDp(fontScale) }
-    var bestK = 0
-    var bestDiff = Float.MAX_VALUE
-    for (k in 0..dynEsts.size) {
-        val left = pinnedEst + dynEsts.take(k).fold(0f) { acc, e -> acc + e }
-        val right = dynEsts.drop(k).fold(0f) { acc, e -> acc + e }
-        val d = left - right
-        val diff = if (d < 0) -d else d
-        if (diff < bestDiff) {
-            bestDiff = diff
-            bestK = k
+    val sideWidth = ((fixedWidthDp - 20f - camWidthDp) / 2f).coerceAtLeast(0f)
+    var leftDyn: List<CompactCell>
+    var rightDyn: List<CompactCell>
+    if (spread && dynCells.size <= 12) {
+        // Spread mode: pinned cells sit on the left, so pick the subset of
+        // dynamic cells for the left that keeps both halves within their
+        // half-width (when possible), preferring the most even split.
+        // Contiguous splitting can fail needlessly: a wide first dynamic
+        // item (weather) overflows the left while a narrower later one
+        // (connectivity) fits there and the wide one fits on the right.
+        val n = dynCells.size
+        var bestMask = 0
+        var bestMetric = Float.MAX_VALUE
+        for (mask in 0 until (1 shl n)) {
+            var l = pinnedEst
+            var r = 0f
+            for (i in 0 until n) {
+                if ((mask shr i) and 1 == 1) l += dynEsts[i] else r += dynEsts[i]
+            }
+            val fits = l <= sideWidth && r <= sideWidth
+            val metric = if (fits) kotlin.math.abs(l - r) else 1e9f + maxOf(l, r)
+            if (metric < bestMetric) {
+                bestMetric = metric
+                bestMask = mask
+            }
         }
+        leftDyn = dynCells.filterIndexed { i, _ -> (bestMask shr i) and 1 == 1 }
+        rightDyn = dynCells.filterIndexed { i, _ -> (bestMask shr i) and 1 != 1 }
+    } else {
+        var bestK = 0
+        var bestDiff = Float.MAX_VALUE
+        for (k in 0..dynEsts.size) {
+            val left = pinnedEst + dynEsts.take(k).fold(0f) { acc, e -> acc + e }
+            val right = dynEsts.drop(k).fold(0f) { acc, e -> acc + e }
+            val d = left - right
+            val diff = if (d < 0) -d else d
+            if (diff < bestDiff) {
+                bestDiff = diff
+                bestK = k
+            }
+        }
+        leftDyn = dynCells.take(bestK)
+        rightDyn = dynCells.drop(bestK)
     }
-    val leftDyn = dynCells.take(bestK)
-    val rightDyn = dynCells.drop(bestK)
     val leftEst = pinnedEst + leftDyn.fold(0f) { acc, c -> acc + c.estimatedWidthDp(fontScale) }
     val rightEst = rightDyn.fold(0f) { acc, c -> acc + c.estimatedWidthDp(fontScale) }
     // 12dp slack on each side so rendered content wider than the
@@ -181,7 +221,7 @@ fun compactLayout(
         leadSpacerDp = lead,
         trailSpacerDp = trail,
         outerSpacerDp = outer,
-        sideWidthDp = ((fixedWidthDp - 20f - camWidthDp) / 2f).coerceAtLeast(0f)
+        sideWidthDp = sideWidth
     )
 }
 
@@ -826,17 +866,19 @@ class IslandWindowHost(
         }
         val s = spec.value
         val selected = compactSelection(
-            controller.items.value.values, s.compactWidthDp, settings.compactOrder, fontScale, s.camWidthDp
+            controller.items.value.values, s.compactWidthDp, settings.compactOrder,
+            fontScale, s.camWidthDp, settings.spreadCompactIcons
         )
         if (selected.isEmpty()) return
-        val layout = compactLayout(selected, s.camWidthDp, fontScale, s.compactWidthDp)
+        val layout = compactLayout(selected, s.camWidthDp, fontScale, s.compactWidthDp, settings.spreadCompactIcons)
         val xDp = xPx / s.density
         val pinnedItems = selected.filter { it.pinned }
         val dynItems = selected.filter { !it.pinned }
         val dynPairs = dynItems.flatMap { item -> item.compact.map { item to it } }
         val pinnedPairs = pinnedItems.flatMap { item -> item.compact.map { item to it } }
-        val leftPairs = dynPairs.take(layout.leftDyn.size)
-        val rightPairs = dynPairs.drop(layout.leftDyn.size)
+        val leftKeys = layout.leftDyn.map { it.key }.toSet()
+        val leftPairs = dynPairs.filter { it.second.key in leftKeys }
+        val rightPairs = dynPairs.filter { it.second.key !in leftKeys }
         val target: IslandItem? = if (settings.spreadCompactIcons) {
             // Mirrors CompactRow's spread layout: each side spans from the
             // 10dp inner edge to the camera gap, cells separated by equal

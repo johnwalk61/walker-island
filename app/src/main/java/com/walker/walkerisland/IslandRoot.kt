@@ -242,9 +242,11 @@ private fun CompactRow(
 ) {
     val camWidthDp = spec.camWidthDp
     val fontScale = LocalContext.current.resources.configuration.fontScale
-    val selected = compactSelection(items, spec.compactWidthDp, order, fontScale, spec.camWidthDp)
+    val selected = compactSelection(
+        items, spec.compactWidthDp, order, fontScale, spec.camWidthDp, spreadIcons
+    )
     val pinnedCells = selected.filter { it.pinned }.flatMap { it.compact }
-    val layout = compactLayout(selected, camWidthDp, fontScale, spec.compactWidthDp)
+    val layout = compactLayout(selected, camWidthDp, fontScale, spec.compactWidthDp, spreadIcons)
     Row(
         Modifier.fillMaxWidth().height(height).padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically
