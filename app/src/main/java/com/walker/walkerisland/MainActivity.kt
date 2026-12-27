@@ -29,6 +29,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -265,6 +266,17 @@ private fun IslandSetupScreen() {
     var offsetY by remember { mutableIntStateOf(settings.camOffsetYDp) }
     var section by remember { mutableStateOf<SetupSection?>(null) }
     BackHandler(enabled = section != null) { section = null }
+    // Land on Permissions once per launch when something the island needs is
+    // missing (e.g. Android revokes Accessibility after an update).
+    var autoOpenedPerms by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!autoOpenedPerms) {
+            autoOpenedPerms = true
+            if (!status.overlay || !status.accessibility || !status.notifListener) {
+                section = SetupSection.Permissions
+            }
+        }
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -319,7 +331,8 @@ private fun IslandSetupScreen() {
             when (section) {
                 null -> {
                     val sectionRows = listOf(
-                        SetupSection.Permissions to "Grants, calendar access and calendar picker",
+                        SetupSection.Permissions to if (!status.overlay || !status.accessibility || !status.notifListener)
+                            "Action needed — a required permission is missing" else "Grants, calendar access and calendar picker",
                         SetupSection.WhatToShow to "Items shown on the pill",
                         SetupSection.Notifications to "Capsule, heads-up suppression and pop-up timing",
                         SetupSection.CompactOrder to "Priority order when space is tight",
@@ -353,6 +366,41 @@ private fun IslandSetupScreen() {
                     }
                 }
                 SetupSection.Permissions -> {
+            val missingRequired = buildList {
+                if (!status.overlay) add("Display over other apps")
+                if (!status.accessibility) add("Accessibility service")
+                if (!status.notifListener) add("Notification access")
+            }
+            if (missingRequired.isNotEmpty()) {
+                Card(
+                    Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer
+                    )
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "Permissions missing",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Text(
+                            missingRequired.joinToString(", "),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        if (!status.accessibility) {
+                            Text(
+                                "Android can turn Accessibility off after an app update. Re-enable Walker Island below. " +
+                                    "If the toggle is blocked, open App info → ⋮ → Allow restricted settings first.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
+            }
             PermRow(
                 title = "Display over other apps",
                 subtitle = if (status.overlay) "Granted ✓" else "Required for the island overlay",
