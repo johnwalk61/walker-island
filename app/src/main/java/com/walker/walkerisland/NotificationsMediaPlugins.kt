@@ -9,6 +9,7 @@ import android.graphics.drawable.Drawable
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.service.notification.StatusBarNotification
@@ -46,6 +47,30 @@ private fun notificationIconBitmap(context: Context, sbn: StatusBarNotification)
     val drawable = runCatching { sbn.notification.getSmallIcon()?.loadDrawable(context) }.getOrNull()
         ?: return null
     return drawableToBitmap(drawable)
+}
+
+/** The message body of a notification, across big-text, normal text,
+ *  inbox lines, and MessagingStyle messages. Blank means the notification
+ *  has nothing to say beyond a title (or app name). */
+@Suppress("DEPRECATION")
+private fun notificationBodyText(extras: Bundle): String {
+    for (key in listOf(Notification.EXTRA_BIG_TEXT, Notification.EXTRA_TEXT)) {
+        val body = extras.getCharSequence(key)?.toString()?.trim()
+        if (!body.isNullOrBlank()) return body
+    }
+    extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+        ?.mapNotNull { it?.toString()?.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { return it.joinToString("\n") }
+    val messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+    if (messages != null) {
+        val texts = messages.mapNotNull {
+            (it as? Bundle)?.getCharSequence("text")?.toString()?.trim()
+        }.filter { it.isNotEmpty() }
+        if (texts.isNotEmpty()) return texts.last()
+    }
+    return ""
 }
 
 /** A calendar the user can include/exclude from popup today-events. */
@@ -262,14 +287,22 @@ class NotificationsPlugin(
             return
         }
         val extras = n.extras
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
-            ?.takeIf { it.isNotBlank() } ?: sbn.packageName
-        val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
-            ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty()
         val appLabel = runCatching {
             val pm = c.context.packageManager
             pm.getApplicationLabel(pm.getApplicationInfo(sbn.packageName, 0)).toString()
         }.getOrDefault(sbn.packageName)
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+            ?.takeIf { it.isNotBlank() } ?: appLabel
+        val text = notificationBodyText(extras)
+        // Notifications with no message body are just noise — e.g. buz's
+        // custom-view foreground notification has null title/text and only
+        // shows the app name. Calls are exempt (caller name is the point).
+        if (text.isBlank() && !isCall) {
+            c.clear(itemKey)
+            IslandServices.coordinator?.dismissNotificationCapsule(sbn.key)
+            android.util.Log.d("WalkerIsland", "suppressed contentless notification from ${sbn.packageName}")
+            return
+        }
         // Ranking importance (listener-provided) wins; the channel lookup
         // below only knows our own app's channels and reads 0 otherwise.
         val imp = rankingImportance ?: runCatching {
