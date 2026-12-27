@@ -138,6 +138,9 @@ private fun IslandSetupScreen() {
     var showNotifications by remember { mutableStateOf(settings.showNotifications) }
     var hidePersistent by remember { mutableStateOf(settings.hidePersistentNotifications) }
     var notifCapsule by remember { mutableStateOf(settings.notificationCapsule) }
+    var quietOn by remember { mutableStateOf(settings.quietHoursOn) }
+    var quietStart by remember { mutableStateOf(settings.quietStartHour) }
+    var quietEnd by remember { mutableStateOf(settings.quietEndHour) }
     var capsuleStyle by remember { mutableIntStateOf(settings.capsuleStyle) }
     var capsuleDurationSec by remember { mutableIntStateOf(settings.capsuleDurationMs / 1000) }
     var suppressHeadsUp by remember { mutableStateOf(settings.suppressSystemHeadsUp) }
@@ -608,6 +611,21 @@ private fun IslandSetupScreen() {
             }
             ToggleRow("📩 New-notification pop-up capsule", notifCapsule) {
                 notifCapsule = it; settings.notificationCapsule = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("🌙 Quiet hours (no pop-ups)", quietOn) {
+                quietOn = it; settings.quietHoursOn = it
+            }
+            if (quietOn) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("From ${"%02d:00".format(quietStart)} to ${"%02d:00".format(quietEnd)}", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { quietStart = (quietStart + 23) % 24; settings.quietStartHour = quietStart }) { Text("start −") }
+                    TextButton(onClick = { quietStart = (quietStart + 1) % 24; settings.quietStartHour = quietStart }) { Text("start +") }
+                }
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { quietEnd = (quietEnd + 23) % 24; settings.quietEndHour = quietEnd }) { Text("end −") }
+                    TextButton(onClick = { quietEnd = (quietEnd + 1) % 24; settings.quietEndHour = quietEnd }) { Text("end +") }
+                }
             }
             ToggleRow("🔇 Suppress system heads-up pop-ups", suppressHeadsUp) {
                 suppressHeadsUp = it; settings.suppressSystemHeadsUp = it

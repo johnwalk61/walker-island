@@ -89,14 +89,18 @@ fun IslandRoot(
             .pointerInput(stage, focusedKey, items) {
                 detectTapGestures(
                     onLongPress = {
-                        val candidates = items.values.filter {
-                            it.onOpen != null || it.sourcePackage != null
+                        if (stage == IslandStage.Expanded) {
+                            controller.snoozeFocused()
+                        } else {
+                            val candidates = items.values.filter {
+                                it.onOpen != null || it.sourcePackage != null
+                            }
+                            val target = candidates.filter { !it.pinned }
+                                .minByOrNull { it.effectivePriority }
+                                ?: candidates.minByOrNull { it.effectivePriority }
+                                ?: focused
+                            target?.let(onOpenItem)
                         }
-                        val target = candidates.filter { !it.pinned }
-                            .minByOrNull { it.effectivePriority }
-                            ?: candidates.minByOrNull { it.effectivePriority }
-                            ?: focused
-                        target?.let(onOpenItem)
                     },
                     onTap = {
                         controller.touchActivity()

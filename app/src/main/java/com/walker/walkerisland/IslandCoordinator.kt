@@ -74,6 +74,7 @@ class IslandCoordinator(context: Context) {
         // timer, progress, navigation) see a null listener forever.
         IslandServices.notificationListener?.let { notificationListener = it }
         controller.compactOrder = settings.compactOrder
+        controller.isQuietNow = { settings.isQuietNow() }
         StatusBarHider.registerShizukuListeners()
         StatusBarHider.forceClear()
         if (settings.suppressSystemHeadsUp) applyHeadsUpSuppression()

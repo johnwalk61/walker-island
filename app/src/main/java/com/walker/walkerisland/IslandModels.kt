@@ -183,7 +183,14 @@ class IslandController(private val scope: CoroutineScope = CoroutineScope(Superv
         recomputeStage()
     }
 
-    fun upsert(fullKey: String, item: IslandItem?) {
+    /** True during quiet hours: new items stay in the pill without popping up. */
+    var isQuietNow: () -> Boolean = { false }
+
+    private val snoozedUntil = mutableMapOf<String, Long>()
+
+    fun upsert(fullKey: String, rawItem: IslandItem?) {
+        val snoozed = (snoozedUntil[fullKey] ?: 0L) > System.currentTimeMillis()
+        val item = if (snoozed) null else rawItem
         val map = _items.value.toMutableMap()
         if (item == null) {
             map.remove(fullKey)
@@ -195,7 +202,7 @@ class IslandController(private val scope: CoroutineScope = CoroutineScope(Superv
             map[fullKey] = item
         }
         _items.value = map
-        if (item != null && item.peekOnPublish && !suppressed && _stage.value != IslandStage.Expanded) {
+        if (item != null && item.peekOnPublish && !suppressed && !isQuietNow() && _stage.value != IslandStage.Expanded) {
             peek(fullKey)
         } else {
             recomputeStage()
@@ -273,6 +280,17 @@ class IslandController(private val scope: CoroutineScope = CoroutineScope(Superv
         recomputeStage()
     }
 
+    /** Hides the focused item for [ms] without dismissing its source (e.g. a
+     *  notification stays in the shade); it returns when the snooze ends. */
+    fun snoozeFocused(ms: Long = 15 * 60_000L) {
+        val key = _focusedKey.value ?: return
+        snoozedUntil[key] = System.currentTimeMillis() + ms
+        _items.value = _items.value - key
+        _focusedKey.value = null
+        cancelTimers()
+        recomputeStage()
+    }
+
     fun dismissFocused() {
         val key = _focusedKey.value ?: return
         val item = _items.value[key]
@@ -331,6 +349,26 @@ class IslandSettings(context: Context) {
     var showNotifications: Boolean
         get() = prefs.getBoolean("show_notifications", true)
         set(v) = prefs.edit().putBoolean("show_notifications", v).apply()
+    /** Quiet hours: new items don't pop up while on; they still show in the
+     *  compact pill. Start/end are whole hours (0–23); the window may cross
+     *  midnight (e.g. 22 → 7). */
+    var quietHoursOn: Boolean
+        get() = prefs.getBoolean("quiet_hours_on", false)
+        set(v) = prefs.edit().putBoolean("quiet_hours_on", v).apply()
+    var quietStartHour: Int
+        get() = prefs.getInt("quiet_start_hour", 22)
+        set(v) = prefs.edit().putInt("quiet_start_hour", v.coerceIn(0, 23)).apply()
+    var quietEndHour: Int
+        get() = prefs.getInt("quiet_end_hour", 7)
+        set(v) = prefs.edit().putInt("quiet_end_hour", v.coerceIn(0, 23)).apply()
+
+    fun isQuietNow(nowHour: Int = java.time.LocalTime.now().hour): Boolean {
+        if (!quietHoursOn) return false
+        val start = quietStartHour
+        val end = quietEndHour
+        return if (start <= end) nowHour in start until end else nowHour >= start || nowHour < end
+    }
+
     /** Hide persistent/ongoing notifications (foreground services, sync,
      *  USB debugging, ...) from the island entirely; calls exempt. */
     var hidePersistentNotifications: Boolean
