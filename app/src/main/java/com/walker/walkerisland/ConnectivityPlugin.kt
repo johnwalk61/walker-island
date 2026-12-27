@@ -60,8 +60,7 @@ class ConnectivityPlugin(private val settings: IslandSettings) : IslandPlugin {
             wifiConnected = true
             wifiValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             (caps.transportInfo as? WifiInfo)?.let { info ->
-                val ssid = info.ssid?.trim('"')?.takeIf { it.isNotBlank() && !it.startsWith("<unknown") }
-                wifiSsid = ssid
+                wifiSsid = cleanSsid(info.ssid) ?: wifiManagerSsid()
                 wifiRssi = info.rssi
                 wifiFrequencyMhz = info.frequency
             }
@@ -158,6 +157,18 @@ class ConnectivityPlugin(private val settings: IslandSettings) : IslandPlugin {
 
     override fun refresh() = publish()
 
+    private fun cleanSsid(raw: String?): String? =
+        raw?.trim('"')?.takeIf { it.isNotBlank() && !it.startsWith("<unknown") }
+
+    /** Android redacts the SSID in WifiInfo from NetworkCapabilities, but
+     *  WifiManager.connectionInfo still returns it when location is granted
+     *  and location services are on. */
+    @Suppress("DEPRECATION")
+    private fun wifiManagerSsid(): String? = runCatching {
+        val wm = ctx?.context?.getSystemService(WifiManager::class.java) ?: return null
+        cleanSsid(wm.connectionInfo?.ssid)
+    }.getOrNull()
+
     /** Re-reads the active Wi-Fi network's info. The SSID only appears once
      *  location is granted, and a capabilities callback won't fire for that
      *  change, so this picks it up on the next minute tick. */
@@ -167,16 +178,21 @@ class ConnectivityPlugin(private val settings: IslandSettings) : IslandPlugin {
         val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull() ?: return
         if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return
         (caps.transportInfo as? WifiInfo)?.let { info ->
-            wifiSsid = info.ssid?.trim('"')?.takeIf { it.isNotBlank() && !it.startsWith("<unknown") }
+            wifiSsid = cleanSsid(info.ssid) ?: wifiManagerSsid()
             wifiRssi = info.rssi
             wifiFrequencyMhz = info.frequency
         }
+        if (wifiSsid == null) wifiSsid = wifiManagerSsid()
     }
 
     private fun hasLocationGrant(context: Context): Boolean =
         androidx.core.content.ContextCompat.checkSelfPermission(
             context, android.Manifest.permission.ACCESS_FINE_LOCATION
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    private fun isLocationServiceOn(context: Context): Boolean = runCatching {
+        context.getSystemService(android.location.LocationManager::class.java)?.isLocationEnabled == true
+    }.getOrDefault(false)
 
     private fun isWifiApEnabled(context: Context): Boolean = runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -201,10 +217,12 @@ class ConnectivityPlugin(private val settings: IslandSettings) : IslandPlugin {
     }
 
     @Volatile private var locationGranted = false
+    @Volatile private var locationServicesOn = false
 
     private fun publish() {
         val c = ctx ?: return
         locationGranted = hasLocationGrant(c.context)
+        locationServicesOn = isLocationServiceOn(c.context)
         if (!settings.showConnectivity) {
             c.clear("connectivity")
             c.clear("hotspot")
@@ -277,7 +295,11 @@ class ConnectivityPlugin(private val settings: IslandSettings) : IslandPlugin {
                                 if (wifiSsid == null) {
                                     DetailLine(
                                         "Network name",
-                                        if (locationGranted) "hidden by this network" else "grant location in Island setup"
+                                        when {
+                                            !locationGranted -> "grant location in Island setup"
+                                            !locationServicesOn -> "turn on Location in Android settings"
+                                            else -> "hidden by this network"
+                                        }
                                     )
                                 }
                                 wifiRssi?.let { DetailLine("Signal", signalLabel()) }
