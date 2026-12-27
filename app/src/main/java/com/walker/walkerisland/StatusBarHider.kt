@@ -28,6 +28,28 @@ object StatusBarHider {
     private val lock = Any()
 
     @Volatile private var appliedMask = 0
+    @Volatile private var wantHidden = false
+    private var listenersRegistered = false
+
+    /** Re-applies the hide when Shizuku (re)connects, and forgets applied
+     *  masks when it dies (its server takes them with it). */
+    fun registerShizukuListeners() {
+        synchronized(lock) {
+            if (listenersRegistered) return
+            listenersRegistered = true
+        }
+        runCatching {
+            Shizuku.addBinderReceivedListenerSticky {
+                synchronized(lock) {
+                    appliedMask = 0
+                    if (wantHidden) hide()
+                }
+            }
+            Shizuku.addBinderDeadListener {
+                synchronized(lock) { appliedMask = 0 }
+            }
+        }.onFailure { Log.w(TAG, "could not register Shizuku listeners: ${it.message}") }
+    }
 
     fun isInstalled(context: android.content.Context): Boolean =
         runCatching {
@@ -43,20 +65,25 @@ object StatusBarHider {
             Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED
         }.getOrDefault(false)
 
-    fun hide() {
+    /** Returns true when icons are hidden (or already were). A false return
+     *  means Shizuku isn't running or permission is missing. */
+    fun hide(): Boolean {
         synchronized(lock) {
-            if (appliedMask == HIDE_MASK) return
+            wantHidden = true
+            if (appliedMask == HIDE_MASK) return true
             if (applyMask(HIDE_MASK)) {
                 appliedMask = HIDE_MASK
                 Log.d(TAG, "status bar icons hidden via binder")
-            } else {
-                Log.w(TAG, "could not hide status bar icons (no Shizuku permission?)")
+                return true
             }
+            Log.w(TAG, "could not hide status bar icons (no Shizuku permission?)")
+            return false
         }
     }
 
     fun show() {
         synchronized(lock) {
+            wantHidden = false
             if (appliedMask == 0) return
             appliedMask = 0
             // Clearing with our own token removes only our masks, leaving

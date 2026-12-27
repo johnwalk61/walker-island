@@ -3,6 +3,7 @@ package com.walker.walkerisland
 import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.os.PowerManager
 import android.os.VibrationEffect
@@ -21,6 +22,9 @@ import kotlinx.coroutines.launch
 /** Wires plugins -> controller -> overlay host, and suppression rules
  *  (screen off, keyguard, landscape, inside our own app). Owned by the
  *  accessibility service, which is the island's lifecycle anchor. */
+private const val HIDE_WARNING_CHANNEL = "island_status"
+private const val HIDE_WARNING_ID = 9902
+
 class IslandCoordinator(context: Context) {
     private val appContext = context.applicationContext
     // Window host context: the AccessibilityService instance itself when
@@ -70,6 +74,7 @@ class IslandCoordinator(context: Context) {
         // timer, progress, navigation) see a null listener forever.
         IslandServices.notificationListener?.let { notificationListener = it }
         controller.compactOrder = settings.compactOrder
+        StatusBarHider.registerShizukuListeners()
         StatusBarHider.forceClear()
         if (settings.suppressSystemHeadsUp) applyHeadsUpSuppression()
         host = IslandWindowHost(hostContext, controller, settings).also { it.start() }
@@ -130,7 +135,50 @@ class IslandCoordinator(context: Context) {
         val shouldHide = !shadeOpen && stage != IslandStage.Hidden &&
             (settings.hideStatusIconsAlways ||
                 (settings.hideStatusIcons && stage == IslandStage.Expanded))
-        if (shouldHide) StatusBarHider.hide() else StatusBarHider.show()
+        if (shouldHide) {
+            if (StatusBarHider.hide()) clearHideWarning() else postHideWarning()
+        } else {
+            StatusBarHider.show()
+        }
+    }
+
+    private var hideWarningShown = false
+
+    /** Status-bar hiding is enabled but Shizuku can't apply it: say so in the
+     *  shade once, instead of failing silently. */
+    private fun postHideWarning() {
+        if (hideWarningShown) return
+        hideWarningShown = true
+        val nm = appContext.getSystemService(android.app.NotificationManager::class.java) ?: return
+        if (nm.getNotificationChannel(HIDE_WARNING_CHANNEL) == null) {
+            nm.createNotificationChannel(
+                android.app.NotificationChannel(
+                    HIDE_WARNING_CHANNEL, "Walker Island status", android.app.NotificationManager.IMPORTANCE_LOW
+                )
+            )
+        }
+        val pi = android.app.PendingIntent.getActivity(
+            appContext, 0, Intent(appContext, MainActivity::class.java),
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+        )
+        val notif = androidx.core.app.NotificationCompat.Builder(appContext, HIDE_WARNING_CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setContentTitle("Status-bar hiding is off")
+            .setContentText("Shizuku isn't running or lost permission. Open Walker Island to fix it.")
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+        runCatching {
+            androidx.core.app.NotificationManagerCompat.from(appContext).notify(HIDE_WARNING_ID, notif)
+        }
+    }
+
+    private fun clearHideWarning() {
+        if (!hideWarningShown) return
+        hideWarningShown = false
+        runCatching {
+            androidx.core.app.NotificationManagerCompat.from(appContext).cancel(HIDE_WARNING_ID)
+        }
     }
 
     /** Notification shade pulled down/up (from accessibility window
