@@ -260,6 +260,7 @@ private fun IslandSetupScreen() {
     var hideIconsAlways by remember { mutableStateOf(settings.hideStatusIconsAlways) }
     var pillHeight by remember { mutableIntStateOf(settings.compactHeightDp) }
     var showConnectivity by remember { mutableStateOf(settings.showConnectivity) }
+    var spreadIcons by remember { mutableStateOf(settings.spreadCompactIcons) }
     var pillWidth by remember { mutableIntStateOf(settings.compactWidthDp) }
     var opacity by remember { mutableIntStateOf(settings.islandOpacityPct) }
     var offsetX by remember { mutableIntStateOf(settings.camOffsetXDp) }
@@ -756,7 +757,7 @@ private fun IslandSetupScreen() {
             }
             SetupSection.CompactOrder -> {
             Text(
-                "Items higher up win a compact slot first; clock and battery always hug the camera.",
+                "Items higher up win a compact slot first; clock and battery always get a slot.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -811,6 +812,16 @@ private fun IslandSetupScreen() {
             OffsetRow("Pill opacity (translucent)", opacity, 40, 100, suffix = " %") { v ->
                 opacity = v; settings.islandOpacityPct = v; IslandServices.coordinator?.refreshSpec()
             }
+            ToggleRow("↔️ Fat finger mode (spread icons across pill)", spreadIcons) {
+                spreadIcons = it; settings.spreadCompactIcons = it
+                IslandServices.coordinator?.refreshSpec()
+            }
+            Text(
+                if (spreadIcons) "Icons are spaced evenly across each side of the camera — easier to tap."
+                else "Icons are clustered next to the camera.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             OffsetRow("Horizontal", offsetX, -60, 60) { v ->
                 offsetX = v; settings.camOffsetXDp = v; IslandServices.coordinator?.refreshSpec()
             }

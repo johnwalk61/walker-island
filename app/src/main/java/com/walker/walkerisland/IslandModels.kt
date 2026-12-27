@@ -471,6 +471,11 @@ class IslandSettings(context: Context) {
     var showConnectivity: Boolean
         get() = prefs.getBoolean("show_connectivity", true)
         set(v) = prefs.edit().putBoolean("show_connectivity", v).apply()
+    /** Spread compact cells evenly across each side of the camera instead
+     *  of clustering them next to the camera. */
+    var spreadCompactIcons: Boolean
+        get() = prefs.getBoolean("spread_compact_icons", true)
+        set(v) = prefs.edit().putBoolean("spread_compact_icons", v).apply()
     /** Fixed compact pill width in dp (clamped to the screen in the
      *  host spec); the pill no longer resizes with content. */
     var compactWidthDp: Int

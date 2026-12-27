@@ -132,7 +132,10 @@ data class CompactLayout(
     val rightEstDp: Float,
     val leadSpacerDp: Float,
     val trailSpacerDp: Float,
-    val outerSpacerDp: Float
+    val outerSpacerDp: Float,
+    /** Width available on each side of the camera (inside the 10dp edge
+     *  padding), used to spread cells evenly in spread mode. */
+    val sideWidthDp: Float = 0f
 )
 
 fun compactLayout(
@@ -177,7 +180,8 @@ fun compactLayout(
         rightEstDp = rightEst,
         leadSpacerDp = lead,
         trailSpacerDp = trail,
-        outerSpacerDp = outer
+        outerSpacerDp = outer,
+        sideWidthDp = ((fixedWidthDp - 20f - camWidthDp) / 2f).coerceAtLeast(0f)
     )
 }
 
@@ -212,6 +216,7 @@ class IslandWindowHost(
     val islandOpacityPct = MutableStateFlow(settings.islandOpacityPct)
     val capsuleStyle = MutableStateFlow(settings.capsuleStyle)
     val compactOrder = MutableStateFlow(settings.compactOrder)
+    val spreadCompactIcons = MutableStateFlow(settings.spreadCompactIcons)
 
     private var composeView: ComposeView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
@@ -303,6 +308,7 @@ class IslandWindowHost(
                         compactHeightDp = compactHeightDp,
                         opacityPct = islandOpacityPct,
                         compactOrder = compactOrder,
+                        spreadCompactIcons = spreadCompactIcons,
                         onOpenItem = { item -> openItemTarget(item) }
                     )
                 }
@@ -575,6 +581,7 @@ class IslandWindowHost(
         islandOpacityPct.value = settings.islandOpacityPct
         capsuleStyle.value = settings.capsuleStyle
         compactOrder.value = settings.compactOrder
+        spreadCompactIcons.value = settings.spreadCompactIcons
         applyLayout()
     }
 
@@ -830,31 +837,66 @@ class IslandWindowHost(
         val pinnedPairs = pinnedItems.flatMap { item -> item.compact.map { item to it } }
         val leftPairs = dynPairs.take(layout.leftDyn.size)
         val rightPairs = dynPairs.drop(layout.leftDyn.size)
-        val renderPairs = leftPairs + pinnedPairs + rightPairs
-        val gapAfter = leftPairs.size + pinnedPairs.size
-        // Nearest estimated cell centre wins (robust to estimate drift);
-        // taps inside the camera gap fall back to the top item.
-        var cursor = 10f + layout.outerSpacerDp + layout.leadSpacerDp
-        var hit: IslandItem? = null
-        var bestDist = Float.MAX_VALUE
-        var gapLeft = -1f
-        var gapRight = -1f
-        renderPairs.forEachIndexed { idx, (item, cell) ->
-            if (idx == gapAfter) {
-                gapLeft = cursor
-                cursor += s.camWidthDp
-                gapRight = cursor
+        val target: IslandItem? = if (settings.spreadCompactIcons) {
+            // Mirrors CompactRow's spread layout: each side spans from the
+            // 10dp inner edge to the camera gap, cells separated by equal
+            // weighted gaps.
+            val gapLeft = 10f + layout.sideWidthDp
+            val gapRight = gapLeft + s.camWidthDp
+            if (xDp >= gapLeft && xDp < gapRight) {
+                null
+            } else {
+                var hit: IslandItem? = null
+                var bestDist = Float.MAX_VALUE
+                fun consider(cells: List<Pair<IslandItem, CompactCell>>, start: Float) {
+                    if (cells.isEmpty()) return
+                    val totalW = cells.fold(0f) { acc, (_, cell) ->
+                        acc + cell.estimatedWidthDp(fontScale)
+                    }
+                    val gap = ((layout.sideWidthDp - totalW) / (cells.size + 1)).coerceAtLeast(0f)
+                    var cursor = start + gap
+                    cells.forEach { (item, cell) ->
+                        val w = cell.estimatedWidthDp(fontScale)
+                        val centre = cursor + w / 2f
+                        val dist = kotlin.math.abs(xDp - centre)
+                        if (dist < bestDist) {
+                            bestDist = dist
+                            hit = item
+                        }
+                        cursor += w + gap
+                    }
+                }
+                consider(leftPairs + pinnedPairs, 10f)
+                consider(rightPairs, gapRight)
+                hit
             }
-            val w = cell.estimatedWidthDp(fontScale)
-            val centre = cursor + w / 2f
-            val dist = if (xDp < centre) centre - xDp else xDp - centre
-            if (dist < bestDist) {
-                bestDist = dist
-                hit = item
+        } else {
+            val renderPairs = leftPairs + pinnedPairs + rightPairs
+            val gapAfter = leftPairs.size + pinnedPairs.size
+            // Nearest estimated cell centre wins (robust to estimate drift);
+            // taps inside the camera gap fall back to the top item.
+            var cursor = 10f + layout.outerSpacerDp + layout.leadSpacerDp
+            var hit: IslandItem? = null
+            var bestDist = Float.MAX_VALUE
+            var gapLeft = -1f
+            var gapRight = -1f
+            renderPairs.forEachIndexed { idx, (item, cell) ->
+                if (idx == gapAfter) {
+                    gapLeft = cursor
+                    cursor += s.camWidthDp
+                    gapRight = cursor
+                }
+                val w = cell.estimatedWidthDp(fontScale)
+                val centre = cursor + w / 2f
+                val dist = if (xDp < centre) centre - xDp else xDp - centre
+                if (dist < bestDist) {
+                    bestDist = dist
+                    hit = item
+                }
+                cursor += w
             }
-            cursor += w
+            if (xDp >= gapLeft && xDp < gapRight) null else hit
         }
-        val target = if (xDp >= gapLeft && xDp < gapRight) null else hit
         if (target == null) {
             controller.expandTopForHoleTap()
             return

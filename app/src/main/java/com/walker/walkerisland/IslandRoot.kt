@@ -48,6 +48,7 @@ fun IslandRoot(
     compactHeightDp: StateFlow<Int>,
     opacityPct: StateFlow<Int>,
     compactOrder: StateFlow<List<String>?>,
+    spreadCompactIcons: StateFlow<Boolean>,
     onOpenItem: (IslandItem) -> Unit
 ) {
     val stage by controller.stage.collectAsState()
@@ -57,6 +58,7 @@ fun IslandRoot(
     val customHeightDp by compactHeightDp.collectAsState()
     val opacity by opacityPct.collectAsState()
     val order by compactOrder.collectAsState()
+    val spreadIcons by spreadCompactIcons.collectAsState()
 
     val hostContext = LocalContext.current
     val audioManager = remember(hostContext) {
@@ -183,7 +185,7 @@ fun IslandRoot(
                 Spacer(Modifier.height(compactHeight))
             }
             IslandStage.Compact -> {
-                CompactRow(items.values, islandSpec, compactHeight, order)
+                CompactRow(items.values, islandSpec, compactHeight, order, spreadIcons)
             }
             IslandStage.Line -> {
                 focused?.let { item ->
@@ -235,29 +237,57 @@ private fun CompactRow(
     items: Collection<IslandItem>,
     spec: IslandSpec,
     height: androidx.compose.ui.unit.Dp,
-    order: List<String>?
+    order: List<String>?,
+    spreadIcons: Boolean
 ) {
     val camWidthDp = spec.camWidthDp
     val fontScale = LocalContext.current.resources.configuration.fontScale
     val selected = compactSelection(items, spec.compactWidthDp, order, fontScale, spec.camWidthDp)
     val pinnedCells = selected.filter { it.pinned }.flatMap { it.compact }
-    // Symmetric sides around the centred camera: dynamic cells split
-    // across both sides of the gap; lead/trail spacers mirror the
-    // narrower side so both pill halves have the same width.
     val layout = compactLayout(selected, camWidthDp, fontScale, spec.compactWidthDp)
     Row(
         Modifier.fillMaxWidth().height(height).padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Spacer(Modifier.weight(1f))
-        if (layout.leadSpacerDp > 0f) Spacer(Modifier.width(layout.leadSpacerDp.dp))
-        layout.leftDyn.forEach { CompactCellView(it) }
-        pinnedCells.forEach { CompactCellView(it) }
-        Spacer(Modifier.width(camWidthDp.dp))
-        layout.rightDyn.forEach { CompactCellView(it) }
-        if (layout.trailSpacerDp > 0f) Spacer(Modifier.width(layout.trailSpacerDp.dp))
-        // Mirrors the leading weight spacer: fixed-width slack splits
-        // equally on both outer edges.
+        if (spreadIcons) {
+            // Each side fills its half of the pill width: cells get equal
+            // gaps from the outer edge, between each other, and up to the
+            // camera, so they spread out instead of hugging the camera.
+            Row(
+                Modifier.weight(1f).height(height),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SpreadCells(layout.leftDyn + pinnedCells)
+            }
+            Spacer(Modifier.width(camWidthDp.dp))
+            Row(
+                Modifier.weight(1f).height(height),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SpreadCells(layout.rightDyn)
+            }
+        } else {
+            // Legacy symmetric layout: dynamic cells split across both sides
+            // of the gap; lead/trail spacers mirror the narrower side so both
+            // pill halves have the same width.
+            Spacer(Modifier.weight(1f))
+            if (layout.leadSpacerDp > 0f) Spacer(Modifier.width(layout.leadSpacerDp.dp))
+            layout.leftDyn.forEach { CompactCellView(it) }
+            pinnedCells.forEach { CompactCellView(it) }
+            Spacer(Modifier.width(camWidthDp.dp))
+            layout.rightDyn.forEach { CompactCellView(it) }
+            if (layout.trailSpacerDp > 0f) Spacer(Modifier.width(layout.trailSpacerDp.dp))
+            Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.SpreadCells(cells: List<CompactCell>) {
+    if (cells.isEmpty()) return
+    Spacer(Modifier.weight(1f))
+    cells.forEachIndexed { index, cell ->
+        CompactCellView(cell)
         Spacer(Modifier.weight(1f))
     }
 }
