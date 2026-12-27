@@ -253,6 +253,7 @@ private fun IslandSetupScreen() {
     var showMedia by remember { mutableStateOf(settings.showMedia) }
     var showTorch by remember { mutableStateOf(settings.showTorch) }
     var showWeather by remember { mutableStateOf(settings.showWeather) }
+    var showWalkerInfo by remember { mutableStateOf(settings.showWalkerInfo) }
     var hideInOwnApp by remember { mutableStateOf(settings.hideInOwnApp) }
     var hideIcons by remember { mutableStateOf(settings.hideStatusIcons) }
     var hideIconsAlways by remember { mutableStateOf(settings.hideStatusIconsAlways) }
@@ -533,6 +534,14 @@ private fun IslandSetupScreen() {
                 showWeather
             ) {
                 showWeather = it; settings.showWeather = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow(
+                "🏠 Walker Info house status" +
+                    if (status.infoFound) " (needs Home Assistant in Walker Info)"
+                    else " (Walker Info not installed)",
+                showWalkerInfo
+            ) {
+                showWalkerInfo = it; settings.showWalkerInfo = it; IslandServices.coordinator?.refreshAll()
             }
             ToggleRow("🗓 Next calendar event", showCalendar) {
                 showCalendar = it; settings.showCalendar = it; IslandServices.coordinator?.refreshAll()

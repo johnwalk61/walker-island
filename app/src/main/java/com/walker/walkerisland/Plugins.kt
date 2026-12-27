@@ -632,6 +632,10 @@ class HousePlugin(private val settings: IslandSettings) : IslandPlugin {
 
     private fun publishHouse() {
         val c = ctx ?: return
+        if (!settings.showWalkerInfo) {
+            c.clear("house")
+            return
+        }
         val root = loadHouseJson(c.context) ?: run {
             c.clear("house")
             return
