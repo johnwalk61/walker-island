@@ -76,6 +76,8 @@ class IslandCoordinator(context: Context) {
         controller.compactOrder = settings.compactOrder
         controller.isQuietNow = { settings.isQuietNow() }
         StatusBarHider.registerShizukuListeners()
+        ShizukuGrants.ensureListener(appContext)
+        ShizukuGrants.grantWriteSecureSettingsAsync(appContext)
         StatusBarHider.forceClear()
         if (settings.suppressSystemHeadsUp) applyHeadsUpSuppression()
         host = IslandWindowHost(hostContext, controller, settings).also { it.start() }
@@ -229,9 +231,23 @@ class IslandCoordinator(context: Context) {
     }
 
     fun onNotificationPosted(sbn: StatusBarNotification, rankingImportance: Int?) {
+        maybeAutoCopyCode(sbn)
         notificationsPlugin.onPosted(sbn, rankingImportance)
         timerPlugin.onPosted(sbn)
         progressPlugin.onPosted(sbn)
+    }
+
+    /** Copies a detected sign-in code from a text/MMS/email notification straight to the clipboard. */
+    private fun maybeAutoCopyCode(sbn: StatusBarNotification) {
+        if (!settings.autoCopyCodes) return
+        val extras = sbn.notification.extras ?: return
+        val title = extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val text = extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val bigText = extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        val hasCopyAction = sbn.notification.actions?.any { action ->
+            action.title?.toString()?.lowercase()?.contains("copy") == true && action.actionIntent != null
+        } == true
+        MessageCodeAutoCopy.maybeCopy(appContext, sbn.packageName, sbn.key, title, text, bigText, hasCopyAction)
     }
 
     fun onNotificationRemoved(key: String) {

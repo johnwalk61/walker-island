@@ -143,6 +143,7 @@ private fun IslandSetupScreen() {
     var showNotifications by remember { mutableStateOf(settings.showNotifications) }
     var hidePersistent by remember { mutableStateOf(settings.hidePersistentNotifications) }
     var notifCapsule by remember { mutableStateOf(settings.notificationCapsule) }
+    var autoCopyCodes by remember { mutableStateOf(settings.autoCopyCodes) }
     var quietOn by remember { mutableStateOf(settings.quietHoursOn) }
     var quietStart by remember { mutableStateOf(settings.quietStartHour) }
     var quietEnd by remember { mutableStateOf(settings.quietEndHour) }
@@ -556,10 +557,27 @@ private fun IslandSetupScreen() {
                                 .getLaunchIntentForPackage("moe.shizuku.privileged.api")
                             if (launch != null) openIntent(launch)
                         }
-                        else -> runCatching { rikka.shizuku.Shizuku.requestPermission(0) }
+                        else -> ShizukuGrants.requestPermission(context)
                     }
                 }
             )
+
+            if (status.shizukuGranted) {
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            val result = ShizukuGrants.autoGrantSetup(context)
+                            android.widget.Toast.makeText(
+                                context,
+                                if (result.isSuccess) "Permissions granted via Shizuku" else "Shizuku setup failed",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                            status = readStatus(context)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Grant all island permissions via Shizuku") }
+            }
 
             }
             SetupSection.WhatToShow -> {
@@ -688,6 +706,9 @@ private fun IslandSetupScreen() {
             ToggleRow("📩 New-notification pop-up capsule", notifCapsule) {
                 notifCapsule = it; settings.notificationCapsule = it; IslandServices.coordinator?.refreshAll()
             }
+            ToggleRow("🔑 Auto-copy codes from texts & email", autoCopyCodes) {
+                autoCopyCodes = it; settings.autoCopyCodes = it
+            }
             ToggleRow("🌙 Quiet hours (no pop-ups)", quietOn) {
                 quietOn = it; settings.quietHoursOn = it
             }
@@ -710,7 +731,7 @@ private fun IslandSetupScreen() {
             }
             if (suppressHeadsUp && !headsUpApplied) {
                 Text(
-                    "Needs one-time grant: adb shell pm grant com.walker.walkerisland android.permission.WRITE_SECURE_SETTINGS",
+                    "Granted automatically via Shizuku (Grant in Permissions above), or: adb shell pm grant com.walker.walkerisland android.permission.WRITE_SECURE_SETTINGS",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

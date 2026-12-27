@@ -461,6 +461,9 @@ class IslandSettings(context: Context) {
     var showWeather: Boolean
         get() = prefs.getBoolean("show_weather", true)
         set(v) = prefs.edit().putBoolean("show_weather", v).apply()
+    var autoCopyCodes: Boolean
+        get() = prefs.getBoolean("auto_copy_codes", true)
+        set(v) = prefs.edit().putBoolean("auto_copy_codes", v).apply()
     /** House status from Walker Info (which gets it from Home Assistant). */
     var showWalkerInfo: Boolean
         get() = prefs.getBoolean("show_walker_info", true)
