@@ -39,6 +39,7 @@ internal object IdleRotationLogic {
 private data class IdleWeather(
     val tempC: Double,
     val condition: String,
+    val icon: String,
     val place: String,
     val highLow: String,
     val detail: String
@@ -196,6 +197,7 @@ class IdleRotationPlugin(private val settings: IslandSettings) : IslandPlugin {
         IdleWeather(
             tempC = temp,
             condition = cur.optString("summary").ifBlank { cur.optString("icon") },
+            icon = cur.optString("icon"),
             place = root.optString("placeName"),
             highLow = hl,
             detail = parts.joinToString(" · ")
@@ -277,7 +279,7 @@ class IdleRotationPlugin(private val settings: IslandSettings) : IslandPlugin {
             }
             "weather" -> {
                 val w = weatherCache ?: return null
-                Quad("🌡️", "${w.tempC.roundToInt()}°", w.condition.ifBlank { "Weather" },
+                Quad(conditionEmoji(w.icon), "${w.tempC.roundToInt()}°", w.condition.ifBlank { "Weather" },
                     listOfNotNull(
                         listOf(w.place, w.condition).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { null },
                         w.highLow.ifBlank { null },
@@ -327,6 +329,21 @@ class IdleRotationPlugin(private val settings: IslandSettings) : IslandPlugin {
             },
             onOpen = null
         )
+    }
+
+    /** Emoji for Climate's pirate-style icon names, so the temp turn shows the actual condition. */
+    private fun conditionEmoji(icon: String): String = when (icon) {
+        "clear-day" -> "☀️"
+        "clear-night" -> "🌙"
+        "partly-cloudy-day" -> "⛅"
+        "partly-cloudy-night" -> "☁️"
+        "cloudy", "overcast" -> "☁️"
+        "rain", "drizzle" -> "🌧️"
+        "snow", "sleet" -> "❄️"
+        "thunderstorm" -> "⛈️"
+        "fog" -> "🌫️"
+        "wind" -> "💨"
+        else -> "🌡️"
     }
 
     private fun formatUntil(ms: Long): String {
