@@ -13,6 +13,7 @@ import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Bundle
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.service.notification.StatusBarNotification
@@ -23,9 +24,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -37,6 +41,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -65,6 +71,16 @@ private fun notificationIconBitmap(context: Context, sbn: StatusBarNotification)
         ?: return null
     return drawableToBitmap(drawable)
 }
+
+/** Embedded picture from a BigPicture-style notification (e.g. MMS photos), if the post carries one. */
+@Suppress("DEPRECATION")
+private fun notificationPictureBitmap(extras: Bundle): Bitmap? = runCatching {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        extras.getParcelable(Notification.EXTRA_PICTURE, Bitmap::class.java)
+    } else {
+        extras.getParcelable<Bitmap>(Notification.EXTRA_PICTURE)
+    }
+}.getOrNull()
 
 /** The message body of a notification, across big-text, normal text,
  *  inbox lines, and MessagingStyle messages. Blank means the notification
@@ -243,6 +259,7 @@ class NotificationsPlugin(
         val text: String,
         val timeMs: Long,
         val iconBitmap: Bitmap?,
+        val pictureBitmap: Bitmap? = null,
         val actions: List<Notification.Action>,
         val replyAction: Notification.Action?,
         val otpCode: String?,
@@ -376,6 +393,7 @@ class NotificationsPlugin(
                         title = entry.title,
                         text = entry.text,
                         timeMs = entry.timeMs,
+                        picture = entry.pictureBitmap,
                         otpCode = entry.otpCode,
                         onCopyCode = { copyCodeText(c.context, entry.otpCode) },
                         actions = entry.actions.map { it.title?.toString() to it },
@@ -444,6 +462,7 @@ class NotificationsPlugin(
                                 title = entry.title,
                                 text = entry.text,
                                 timeMs = entry.timeMs,
+                                picture = entry.pictureBitmap,
                                 otpCode = entry.otpCode,
                                 onCopyCode = { copyCodeText(c.context, entry.otpCode) },
                                 actions = entry.actions.map { it.title?.toString() to it },
@@ -535,6 +554,7 @@ class NotificationsPlugin(
                 ?.getNotificationChannel(n.channelId)?.importance ?: 0)
         }.getOrDefault(0)
         val iconBitmap = notificationIconBitmap(c.context, sbn)
+        val pictureBitmap = notificationPictureBitmap(extras)
         val allActions = n.actions?.toList().orEmpty()
         val replyAction = allActions.firstOrNull { !it.remoteInputs.isNullOrEmpty() }
         val actions = allActions.filter { it.remoteInputs.isNullOrEmpty() }.take(3)
@@ -583,6 +603,7 @@ class NotificationsPlugin(
             text = text,
             timeMs = sbn.postTime,
             iconBitmap = iconBitmap,
+            pictureBitmap = pictureBitmap,
             actions = actions,
             replyAction = replyAction,
             otpCode = otpCode,
@@ -608,6 +629,7 @@ private fun NotificationExpanded(
     onOpen: () -> Unit,
     onDismiss: () -> Unit,
     replyAction: Notification.Action? = null,
+    picture: Bitmap? = null,
     otpCode: String? = null,
     onCopyCode: () -> Unit = {}
 ) {
@@ -625,6 +647,17 @@ private fun NotificationExpanded(
             fontWeight = FontWeight.SemiBold,
             color = Color.White
         )
+        if (picture != null) {
+            Spacer(Modifier.height(6.dp))
+            Image(
+                picture.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp)
+                    .clip(RoundedCornerShape(10.dp))
+            )
+            Spacer(Modifier.height(6.dp))
+        }
         if (text.isNotBlank()) {
             Text(text, style = MaterialTheme.typography.bodyMedium, color = Color(0xFFD6D6D6))
         }
