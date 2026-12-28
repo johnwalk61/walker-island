@@ -475,7 +475,9 @@ class WeatherPlugin(private val settings: IslandSettings) : IslandPlugin {
                 val t = SimpleDateFormat("h a", Locale.getDefault())
                     .format(java.util.Date(epoch * 1000))
                 val ht = if (h.isNull("temperature")) "—" else "${h.optDouble("temperature").roundToInt()}°"
-                hourlyLines += "$t  $ht"
+                val hRain = h.optString("precipProbability").toDoubleOrNull()
+                    ?.let { " · 🌧${(it * 100).roundToInt()}%" } ?: ""
+                hourlyLines += "$t  ${weatherEmoji(h.optString("icon"))} $ht$hRain"
             }
         }
         val detailParts = mutableListOf<String>()

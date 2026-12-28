@@ -82,6 +82,13 @@ class IslandCoordinator(context: Context) {
         ShizukuGrants.grantWriteSecureSettingsAsync(appContext)
         ShizukuGrants.grantSensitiveNotificationsAsync(appContext)
         StatusBarHider.forceClear()
+        // SystemUI occasionally resets the icon masks; re-apply the wanted state periodically.
+        scope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(30_000L)
+                runCatching { updateStatusBarIcons() }
+            }
+        }
         if (settings.suppressSystemHeadsUp) applyHeadsUpSuppression()
         host = IslandWindowHost(hostContext, controller, settings).also { it.start() }
         for (plugin in plugins) {

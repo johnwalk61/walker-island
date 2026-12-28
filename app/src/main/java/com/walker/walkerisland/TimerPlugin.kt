@@ -20,10 +20,33 @@ private data class TimerEntry(
     val title: String,
     val countDown: Boolean,
     val baseMs: Long,
-    val totalMs: Long = 0L
+    val totalMs: Long = 0L,
+    /** Set when the source notification says the countdown is paused: the remaining time stays fixed. */
+    val frozenMs: Long? = null
 ) {
-    fun displayMs(now: Long): Long =
-        if (countDown) (baseMs - now).coerceAtLeast(0L) else (now - baseMs).coerceAtLeast(0L)
+    fun displayMs(now: Long): Long {
+        frozenMs?.let { return it }
+        return if (countDown) (baseMs - now).coerceAtLeast(0L) else (now - baseMs).coerceAtLeast(0L)
+    }
+}
+
+private val CLOCK_PACKAGES = setOf(
+    "com.sec.android.app.clockpackage",
+    "com.android.deskclock",
+    "com.oneplus.deskclock",
+    "com.oplus.clock",
+    "com.oppo.clock"
+)
+
+/** First h:mm(:ss) duration-looking text as milliseconds, or null. */
+private fun durationTextMs(text: String): Long? {
+    val match = Regex("(?<!\\d)(\\d{1,3}):(\\d{2})(?::(\\d{2}))?(?!\\d)").find(text) ?: return null
+    val parts = listOf(match.groupValues[1], match.groupValues[2], match.groupValues[3])
+        .filter { it.isNotEmpty() }
+        .map { it.toLongOrNull() ?: return null }
+    if (parts.drop(1).any { it > 59 }) return null
+    val totalSec = parts.fold(0L) { acc, p -> acc * 60 + p }
+    return totalSec.takeIf { it > 0 }?.let { it * 1000 }
 }
 
 private fun formatTimerMs(ms: Long): String {
@@ -67,6 +90,31 @@ private fun parseTimerEntry(sbn: StatusBarNotification): TimerEntry? {
                 return TimerEntry(
                     sbn.key, sbn.packageName, label,
                     chosen.getBoolean("countDown", false), zero
+                )
+            }
+        }
+    }
+    // OEM clock apps: some timer/stopwatch notifications carry no chronometer extras, just the
+    // remaining/elapsed time in their title/text (Samsung, Google and Xiaomi desk clocks).
+    if (sbn.packageName in CLOCK_PACKAGES) {
+        val text = ex.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val big = ex.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        val all = listOf(baseTitle.orEmpty(), text, big).joinToString("\n")
+        val paused = Regex("paused|gestoppt|pausado", RegexOption.IGNORE_CASE).containsMatchIn(all)
+        val isStopwatch = Regex("stopwatch|stoppuhr|cronomet", RegexOption.IGNORE_CASE).containsMatchIn(all)
+        val isTimer = Regex("timer|countdown|count down|remaining|left|restante", RegexOption.IGNORE_CASE)
+            .containsMatchIn(all)
+        if (isTimer || isStopwatch) {
+            val durMs = durationTextMs(all)
+            if (durMs != null) {
+                val now = System.currentTimeMillis()
+                return TimerEntry(
+                    sbn.key, sbn.packageName,
+                    baseTitle?.takeIf { it.isNotBlank() } ?: if (isStopwatch) "Stopwatch" else "Timer",
+                    countDown = !isStopwatch,
+                    baseMs = if (isStopwatch) now - durMs else now + durMs,
+                    totalMs = durMs,
+                    frozenMs = if (paused) durMs else null
                 )
             }
         }
@@ -146,7 +194,7 @@ class TimerPlugin(
             return
         }
         val now = System.currentTimeMillis()
-        val live = entries.values.filter { !(it.countDown && now - it.baseMs > 60_000L) }
+        val live = entries.values.filter { !(it.countDown && it.frozenMs == null && now - it.baseMs > 60_000L) }
         entries.clear()
         live.forEach { entries[it.key] = it }
         val focused = live.filter { it.countDown }.minByOrNull { it.baseMs }

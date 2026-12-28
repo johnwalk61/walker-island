@@ -33,7 +33,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 private fun drawableToBitmap(drawable: Drawable, sizePx: Int = 96): Bitmap? = runCatching {
     val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
@@ -461,6 +467,8 @@ class MediaPlugin(
     private var ctx: PluginContext? = null
     private var registered = false
     private var controller: MediaController? = null
+    private var lyricsFetchedFor: String? = null
+    private var lyricsLines: List<String> = emptyList()
 
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener {
         refresh()
@@ -518,6 +526,7 @@ class MediaPlugin(
         val playing = state == PlaybackState.STATE_PLAYING
         val pkg = active.packageName
         val controls = active.transportControls
+        maybeFetchLyrics(c, title, artist)
         // Slide gestures treat only *playing* media as live (a paused
         // session shouldn't swallow volume slides as track skips).
         MediaControlBus.hasMedia = playing
@@ -570,6 +579,16 @@ class MediaPlugin(
                                 Text("⏭", fontSize = androidx.compose.ui.unit.TextUnit(20f, androidx.compose.ui.unit.TextUnitType.Sp))
                             }
                         }
+                        if (lyricsLines.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = lyricsLines.joinToString("\n"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFB0B0B0),
+                                maxLines = 8,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                        }
                     }
                 },
                 onOpen = {
@@ -583,6 +602,38 @@ class MediaPlugin(
             )
         )
     }
+
+    private fun maybeFetchLyrics(c: PluginContext, title: String, artist: String) {
+        val trackKey = "$title|$artist"
+        if (trackKey == lyricsFetchedFor || title.isBlank()) return
+        lyricsFetchedFor = trackKey
+        lyricsLines = emptyList()
+        c.scope.launch(Dispatchers.IO) {
+            val lines = fetchLyrics(title, artist)
+            if (lines.isNotEmpty() && lyricsFetchedFor == trackKey) {
+                lyricsLines = lines
+                refresh()
+            }
+        }
+    }
+
+    private fun fetchLyrics(title: String, artist: String): List<String> = runCatching {
+        val query = listOf("track_name" to title, "artist_name" to artist)
+            .joinToString("&") { (k, v) -> "$k=${android.net.Uri.encode(v)}" }
+        val conn = (URL("https://lrclib.net/api/get?$query").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 8000
+            readTimeout = 8000
+            setRequestProperty("User-Agent", "WalkerIsland/1.35")
+        }
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        conn.disconnect()
+        val root = JSONObject(body)
+        val raw = root.optString("syncedLyrics").ifBlank { root.optString("plainLyrics") }
+        raw.lines()
+            .map { it.replace(Regex("^\\[\\d{1,2}:\\d{2}([.:]\\d+)?\\]\\s*"), "").trim() }
+            .filter { it.isNotBlank() }
+            .take(8)
+    }.getOrDefault(emptyList())
 
     private fun activeSessions(): List<MediaController> {
         val c = ctx ?: return emptyList()
