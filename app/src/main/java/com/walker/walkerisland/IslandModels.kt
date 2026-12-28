@@ -467,6 +467,9 @@ class IslandSettings(context: Context) {
     var showReply: Boolean
         get() = prefs.getBoolean("show_reply", true)
         set(v) = prefs.edit().putBoolean("show_reply", v).apply()
+    var groupNotifications: Boolean
+        get() = prefs.getBoolean("group_notifications", true)
+        set(v) = prefs.edit().putBoolean("group_notifications", v).apply()
     /** House status from Walker Info (which gets it from Home Assistant). */
     var showWalkerInfo: Boolean
         get() = prefs.getBoolean("show_walker_info", true)

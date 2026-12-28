@@ -234,6 +234,27 @@ class NotificationsPlugin(
     private var ctx: PluginContext? = null
     private val knownKeys = mutableSetOf<String>()
 
+    private data class GroupEntry(
+        val sbnKey: String,
+        val packageName: String,
+        val appLabel: String,
+        val title: String,
+        val text: String,
+        val timeMs: Long,
+        val iconBitmap: Bitmap?,
+        val actions: List<Notification.Action>,
+        val replyAction: Notification.Action?,
+        val otpCode: String?,
+        val contentIntent: android.app.PendingIntent?,
+        val isCall: Boolean,
+        val isOngoing: Boolean,
+        val imp: Int
+    )
+
+    private val groupEntries = mutableMapOf<String, MutableMap<String, GroupEntry>>()
+
+    private fun groupKey(pkg: String) = "notif-group/$pkg"
+
     override fun onStart(ctx: PluginContext) {
         this.ctx = ctx
         refresh()
@@ -249,14 +270,19 @@ class NotificationsPlugin(
         val listener = listenerProvider()
         if (listener == null || !settings.showNotifications) {
             for (k in knownKeys.toList()) c.clear("notif/$k")
+            for (pkg in groupEntries.keys.toList()) c.clear(groupKey(pkg))
+            groupEntries.clear()
             knownKeys.clear()
             return
         }
         val active = runCatching { listener.activeNotifications?.toList() }.getOrNull().orEmpty()
         val activeKeys = active.map { it.key }.toSet()
+        val affected = mutableSetOf<String>()
         for (k in knownKeys - activeKeys) {
+            removeEntry(k)?.let { affected += it }
             c.clear("notif/$k")
         }
+        affected.forEach { publishGroup(c, it) }
         knownKeys.clear()
         knownKeys += activeKeys
         active.forEach { publishOne(it, fromPosted = false) }
@@ -268,8 +294,153 @@ class NotificationsPlugin(
 
     fun onRemoved(sbnKey: String) {
         knownKeys.remove(sbnKey)
-        ctx?.clear("notif/$sbnKey")
+        val c = ctx
+        val pkg = removeEntry(sbnKey)
+        if (c != null && pkg != null) {
+            publishGroup(c, pkg)
+        } else {
+            c?.clear("notif/$sbnKey")
+        }
         IslandServices.coordinator?.dismissNotificationCapsule(sbnKey)
+    }
+
+    private fun removeEntry(c: PluginContext, pkg: String, sbnKey: String) {
+        groupEntries[pkg]?.remove(sbnKey)
+        c.clear("notif/$sbnKey")
+        publishGroup(c, pkg)
+    }
+
+    private fun removeEntry(sbnKey: String): String? {
+        val pkg = groupEntries.entries.firstOrNull { sbnKey in it.value }?.key ?: return null
+        groupEntries[pkg]?.remove(sbnKey)
+        return pkg
+    }
+
+    private fun cancelEntry(c: PluginContext, pkg: String, sbnKey: String) {
+        runCatching { listenerProvider()?.cancelNotification(sbnKey) }
+        removeEntry(sbnKey)
+        c.clear("notif/$sbnKey")
+        publishGroup(c, pkg)
+    }
+
+    private fun copyCodeText(context: Context, code: String?) {
+        if (code == null) return
+        runCatching {
+            val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+            cm?.setPrimaryClip(android.content.ClipData.newPlainText("Verification code", code))
+        }
+    }
+
+    private fun publishSingle(c: PluginContext, entry: GroupEntry, peek: Boolean) {
+        val itemKey = "notif/${entry.sbnKey}"
+        c.publish(
+            IslandItem(
+                key = itemKey,
+                priority = if (entry.isCall) IslandPriority.CALL else IslandPriority.NOTIFICATION,
+                compact = listOf(
+                    CompactCell("$itemKey.cell", iconBitmap = entry.iconBitmap,
+                        iconText = if (entry.iconBitmap == null) "🔔" else null)
+                ),
+                line = LineContent(
+                    iconBitmap = entry.iconBitmap,
+                    iconText = if (entry.iconBitmap == null) "🔔" else null,
+                    start = entry.title,
+                    end = entry.text.take(36)
+                ),
+                expanded = ExpandedContent {
+                    NotificationExpanded(
+                        appLabel = entry.appLabel,
+                        title = entry.title,
+                        text = entry.text,
+                        timeMs = entry.timeMs,
+                        otpCode = entry.otpCode,
+                        onCopyCode = { copyCodeText(c.context, entry.otpCode) },
+                        actions = entry.actions.map { it.title?.toString() to it },
+                        replyAction = if (settings.showReply) entry.replyAction else null,
+                        onOpen = { runCatching { entry.contentIntent?.send() } },
+                        onDismiss = { cancelEntry(c, entry.packageName, entry.sbnKey) }
+                    )
+                },
+                onOpen = { runCatching { entry.contentIntent?.send() } },
+                dismissible = !entry.isOngoing,
+                onDismiss = {
+                    runCatching { listenerProvider()?.cancelNotification(entry.sbnKey) }
+                },
+                peekOnPublish = peek && entry.imp >= android.app.NotificationManager.IMPORTANCE_HIGH && !entry.isCall,
+                sourcePackage = entry.packageName
+            )
+        )
+    }
+
+    private fun publishGroup(c: PluginContext, pkg: String, justPostedKey: String? = null) {
+        val entries = groupEntries[pkg]?.values?.sortedBy { it.timeMs }.orEmpty()
+        if (entries.isEmpty()) {
+            c.clear(groupKey(pkg))
+            return
+        }
+        val primary = entries.last()
+        if (!settings.groupNotifications || entries.size == 1) {
+            c.clear(groupKey(pkg))
+            entries.forEach { publishSingle(c, it, peek = it.sbnKey == justPostedKey) }
+            return
+        }
+        entries.forEach { c.clear("notif/${it.sbnKey}") }
+        c.publish(
+            IslandItem(
+                key = groupKey(pkg),
+                priority = if (entries.any { it.isCall }) IslandPriority.CALL else IslandPriority.NOTIFICATION,
+                compact = listOf(
+                    CompactCell("${groupKey(pkg)}.cell", iconBitmap = primary.iconBitmap,
+                        iconText = if (primary.iconBitmap == null) "🔔" else null,
+                        text = "${entries.size}")
+                ),
+                line = LineContent(
+                    iconBitmap = primary.iconBitmap,
+                    iconText = if (primary.iconBitmap == null) "🔔" else null,
+                    start = primary.title,
+                    end = "${entries.size} notifications"
+                ),
+                expanded = ExpandedContent {
+                    Column {
+                        Text(
+                            "${primary.appLabel} · ${entries.size} notifications",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF9E9E9E)
+                        )
+                        val shown = entries.takeLast(4)
+                        if (entries.size > shown.size) {
+                            Text(
+                                "+${entries.size - shown.size} earlier",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF888888)
+                            )
+                        }
+                        shown.forEachIndexed { index, entry ->
+                            NotificationExpanded(
+                                appLabel = if (index == 0) entry.appLabel else "",
+                                title = entry.title,
+                                text = entry.text,
+                                timeMs = entry.timeMs,
+                                otpCode = entry.otpCode,
+                                onCopyCode = { copyCodeText(c.context, entry.otpCode) },
+                                actions = entry.actions.map { it.title?.toString() to it },
+                                replyAction = if (settings.showReply) entry.replyAction else null,
+                                onOpen = { runCatching { entry.contentIntent?.send() } },
+                                onDismiss = { cancelEntry(c, pkg, entry.sbnKey) }
+                            )
+                        }
+                    }
+                },
+                onOpen = { runCatching { primary.contentIntent?.send() } },
+                dismissible = !primary.isOngoing,
+                onDismiss = {
+                    runCatching { listenerProvider()?.cancelNotification(primary.sbnKey) }
+                },
+                peekOnPublish = primary.sbnKey == justPostedKey &&
+                    primary.imp >= android.app.NotificationManager.IMPORTANCE_HIGH && !primary.isCall,
+                sourcePackage = pkg
+            )
+        )
     }
 
     private fun publishOne(
@@ -287,7 +458,7 @@ class NotificationsPlugin(
         val itemKey = "notif/${sbn.key}"
         knownKeys += sbn.key
         if (!settings.showNotifications) {
-            c.clear(itemKey)
+            removeEntry(c, sbn.packageName, sbn.key)
             return
         }
         val isCall = n.category == Notification.CATEGORY_CALL ||
@@ -299,7 +470,7 @@ class NotificationsPlugin(
         val persistent = !isCall && (sbn.isOngoing ||
             (n.flags and Notification.FLAG_ONGOING_EVENT) != 0)
         if (persistent && settings.hidePersistentNotifications) {
-            c.clear(itemKey)
+            removeEntry(c, sbn.packageName, sbn.key)
             return
         }
         val extras = n.extras
@@ -314,7 +485,7 @@ class NotificationsPlugin(
         // custom-view foreground notification has null title/text and only
         // shows the app name. Calls are exempt (caller name is the point).
         if (text.isBlank() && !isCall) {
-            c.clear(itemKey)
+            removeEntry(c, sbn.packageName, sbn.key)
             IslandServices.coordinator?.dismissNotificationCapsule(sbn.key)
             android.util.Log.d("WalkerIsland", "suppressed contentless notification from ${sbn.packageName}")
             return
@@ -346,7 +517,7 @@ class NotificationsPlugin(
         // item, and pre-existing shade notifications don't capsule on
         // refresh (only real-time posts do).
         if (settings.notificationCapsule && !isCall) {
-            c.clear(itemKey)
+            removeEntry(c, sbn.packageName, sbn.key)
             if (fromPosted && imp >= android.app.NotificationManager.IMPORTANCE_DEFAULT) {
                 IslandServices.coordinator?.showNotificationCapsule(
                     CapsuleNotification(
@@ -366,54 +537,26 @@ class NotificationsPlugin(
             }
             return
         }
-        c.publish(
-            IslandItem(
-                key = itemKey,
-                priority = if (isCall) IslandPriority.CALL else IslandPriority.NOTIFICATION,
-                // Icon-only compact cell: a text cell here hogged the width
-                // budget and squeezed weather/Wi-Fi out of compact (and a
-                // post-time value cell earlier read as a second clock).
-                // Full title/text show in the Line peek and expanded view.
-                compact = listOf(
-                    CompactCell("$itemKey.cell", iconBitmap = iconBitmap,
-                        iconText = if (iconBitmap == null) "🔔" else null)
-                ),
-                line = LineContent(
-                    iconBitmap = iconBitmap,
-                    iconText = if (iconBitmap == null) "🔔" else null,
-                    start = title,
-                    end = text.take(36)
-                ),
-                expanded = ExpandedContent {
-                    NotificationExpanded(
-                        appLabel = appLabel,
-                        title = title,
-                        text = text,
-                        timeMs = sbn.postTime,
-                        otpCode = otpCode,
-                        onCopyCode = copyOtp,
-                        actions = actions.map { it.title?.toString() to it },
-                        replyAction = if (settings.showReply) replyAction else null,
-                        onOpen = {
-                            runCatching { n.contentIntent?.send() }
-                        },
-                        onDismiss = {
-                            runCatching { listenerProvider()?.cancelNotification(sbn.key) }
-                            c.clear(itemKey)
-                        }
-                    )
-                },
-                onOpen = {
-                    runCatching { n.contentIntent?.send() }
-                },
-                dismissible = !sbn.isOngoing,
-                onDismiss = {
-                    runCatching { listenerProvider()?.cancelNotification(sbn.key) }
-                },
-                peekOnPublish = imp >= android.app.NotificationManager.IMPORTANCE_HIGH && !isCall,
-                sourcePackage = sbn.packageName
-            )
+        val entry = GroupEntry(
+            sbnKey = sbn.key,
+            packageName = sbn.packageName,
+            appLabel = appLabel,
+            title = title,
+            text = text,
+            timeMs = sbn.postTime,
+            iconBitmap = iconBitmap,
+            actions = actions,
+            replyAction = replyAction,
+            otpCode = otpCode,
+            contentIntent = n.contentIntent,
+            isCall = isCall,
+            isOngoing = sbn.isOngoing,
+            imp = imp
         )
+        val byKey = groupEntries.getOrPut(sbn.packageName) { mutableMapOf() }
+        byKey[sbn.key] = entry
+        while (byKey.size > 8) byKey.remove(byKey.keys.first())
+        publishGroup(c, sbn.packageName, justPostedKey = if (fromPosted) sbn.key else null)
     }
 }
 
@@ -431,11 +574,13 @@ private fun NotificationExpanded(
     onCopyCode: () -> Unit = {}
 ) {
     Column {
-        Text(
-            appLabel.uppercase(Locale.getDefault()),
-            style = MaterialTheme.typography.labelSmall,
-            color = Color(0xFF9E9E9E)
-        )
+        if (appLabel.isNotBlank()) {
+            Text(
+                appLabel.uppercase(Locale.getDefault()),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF9E9E9E)
+            )
+        }
         Text(
             title,
             style = MaterialTheme.typography.titleMedium,
