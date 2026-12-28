@@ -1,8 +1,11 @@
 package com.walker.walkerisland
 
 import android.app.Notification
+import android.app.PendingIntent
+import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
@@ -14,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.service.notification.StatusBarNotification
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,11 +26,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
@@ -316,9 +326,9 @@ class NotificationsPlugin(
                 ?.getNotificationChannel(n.channelId)?.importance ?: 0)
         }.getOrDefault(0)
         val iconBitmap = notificationIconBitmap(c.context, sbn)
-        val actions = n.actions?.toList().orEmpty()
-            .filter { it.remoteInputs.isNullOrEmpty() }
-            .take(3)
+        val allActions = n.actions?.toList().orEmpty()
+        val replyAction = allActions.firstOrNull { !it.remoteInputs.isNullOrEmpty() }
+        val actions = allActions.filter { it.remoteInputs.isNullOrEmpty() }.take(3)
         val otpCode = extractOtpCode(title, text)
         val copyOtp: () -> Unit = {
             if (otpCode != null) {
@@ -383,6 +393,7 @@ class NotificationsPlugin(
                         otpCode = otpCode,
                         onCopyCode = copyOtp,
                         actions = actions.map { it.title?.toString() to it },
+                        replyAction = if (settings.showReply) replyAction else null,
                         onOpen = {
                             runCatching { n.contentIntent?.send() }
                         },
@@ -415,6 +426,7 @@ private fun NotificationExpanded(
     actions: List<Pair<String?, Notification.Action>>,
     onOpen: () -> Unit,
     onDismiss: () -> Unit,
+    replyAction: Notification.Action? = null,
     otpCode: String? = null,
     onCopyCode: () -> Unit = {}
 ) {
@@ -439,6 +451,37 @@ private fun NotificationExpanded(
             color = Color(0xFF888888)
         )
         Spacer(Modifier.height(8.dp))
+        val remoteInput = replyAction?.remoteInputs?.firstOrNull()
+        if (remoteInput != null && replyAction != null) {
+            val replyContext = LocalContext.current
+            var replyText by remember(remoteInput.resultKey, replyAction.title) { mutableStateOf("") }
+            if (!remoteInput.choices.isNullOrEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    remoteInput.choices.forEach { choice ->
+                        TextButton(onClick = { replyText = choice.toString() }) { Text(choice.toString()) }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = replyText,
+                    onValueChange = { replyText = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text(remoteInput.label?.toString() ?: "Reply") },
+                    singleLine = true,
+                    maxLines = 1
+                )
+                Spacer(Modifier.width(8.dp))
+                TextButton(
+                    enabled = replyText.isNotBlank(),
+                    onClick = {
+                        if (sendReply(replyContext, replyAction, replyText)) replyText = ""
+                    }
+                ) { Text("Send") }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onOpen) { Text("Open") }
             actions.forEach { (label, action) ->
@@ -455,6 +498,19 @@ private fun NotificationExpanded(
             TextButton(onClick = onDismiss) { Text("Dismiss") }
         }
     }
+}
+
+/** Sends [text] through a notification's inline-reply action, filling the RemoteInput results into its intent. */
+private fun sendReply(context: Context, action: Notification.Action, text: String): Boolean {
+    val input = action.remoteInputs?.firstOrNull() ?: return false
+    val pendingIntent = action.actionIntent ?: return false
+    val results = Bundle().apply { putCharSequence(input.resultKey, text) }
+    return runCatching {
+        // Fill-in intent: the system merges these results into the reply action's base intent on delivery.
+        val fillIn = Intent().also { RemoteInput.addResultsToIntent(arrayOf(input), it, results) }
+        pendingIntent.send(context, 0, fillIn)
+        true
+    }.getOrDefault(false)
 }
 
 /** Now-playing media session: artwork/title compact, line peek, expanded

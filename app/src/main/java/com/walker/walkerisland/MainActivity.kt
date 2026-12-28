@@ -144,6 +144,7 @@ private fun IslandSetupScreen() {
     var hidePersistent by remember { mutableStateOf(settings.hidePersistentNotifications) }
     var notifCapsule by remember { mutableStateOf(settings.notificationCapsule) }
     var autoCopyCodes by remember { mutableStateOf(settings.autoCopyCodes) }
+    var showReply by remember { mutableStateOf(settings.showReply) }
     var quietOn by remember { mutableStateOf(settings.quietHoursOn) }
     var quietStart by remember { mutableStateOf(settings.quietStartHour) }
     var quietEnd by remember { mutableStateOf(settings.quietEndHour) }
@@ -722,6 +723,9 @@ private fun IslandSetupScreen() {
             }
             ToggleRow("🔑 Auto-copy codes from texts & email", autoCopyCodes) {
                 autoCopyCodes = it; settings.autoCopyCodes = it
+            }
+            ToggleRow("💬 Inline reply in expanded notifications", showReply) {
+                showReply = it; settings.showReply = it; IslandServices.coordinator?.refreshAll()
             }
             ToggleRow("🌙 Quiet hours (no pop-ups)", quietOn) {
                 quietOn = it; settings.quietHoursOn = it
