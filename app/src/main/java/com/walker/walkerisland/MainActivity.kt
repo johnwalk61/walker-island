@@ -258,6 +258,7 @@ private fun IslandSetupScreen() {
     var notifCapsule by remember { mutableStateOf(settings.notificationCapsule) }
     var autoCopyCodes by remember { mutableStateOf(settings.autoCopyCodes) }
     var showReply by remember { mutableStateOf(settings.showReply) }
+    var lightGlow by remember { mutableStateOf(settings.lightGlow) }
     var groupNotifs by remember { mutableStateOf(settings.groupNotifications) }
     var idleRotation by remember { mutableStateOf(settings.idleRotation) }
     var idleKinds by remember { mutableStateOf(settings.idleKinds) }
@@ -1142,6 +1143,9 @@ private fun IslandSetupScreen() {
             }
             OffsetRow("Pill opacity (translucent)", opacity, 40, 100, suffix = " %") { v ->
                 opacity = v; settings.islandOpacityPct = v; IslandServices.coordinator?.refreshSpec()
+            }
+            ToggleRow("✨ Light glow around island", lightGlow) {
+                lightGlow = it; settings.lightGlow = it; IslandServices.coordinator?.refreshSpec()
             }
             ToggleRow("↔️ Fat finger mode (spread icons across pill)", spreadIcons) {
                 spreadIcons = it; settings.spreadCompactIcons = it

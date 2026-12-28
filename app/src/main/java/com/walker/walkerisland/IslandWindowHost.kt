@@ -46,6 +46,9 @@ import kotlin.math.min
  *  (e.g. 173px tall vs an 84px camera circle on Pixel 9), so the smaller
  *  of width/height is the honest diameter proxy. camCenterYPx is the
  *  rect centre, used to vertically centre the pill on the camera. */
+/** Extra window padding (dp) around the pill when the light glow is on, so the shadow is not clipped. */
+internal const val GLOW_PAD_DP = 12f
+
 data class IslandSpec(
     val camCenterXPx: Int,
     val camCenterYPx: Int,
@@ -55,7 +58,9 @@ data class IslandSpec(
     val screenWidthPx: Int,
     val density: Float,
     /** Fixed compact pill width (dp), clamped to the screen at measure time. */
-    val compactWidthDp: Float = 344f
+    val compactWidthDp: Float = 344f,
+    /** Soft light glow around the pill (adds [GLOW_PAD_DP] of window padding on every side). */
+    val lightGlow: Boolean = false
 ) {
     fun dp(value: Float): Int = (value * density).toInt()
     val camWidthDp: Float get() = camWidthPx / density
@@ -328,7 +333,7 @@ class IslandWindowHost(
                     context.resources.displayMetrics.widthPixels / density - 24f
                 )
             )
-        )
+        ).copy(lightGlow = settings.lightGlow)
     }
 
     fun start() {
@@ -628,8 +633,12 @@ class IslandWindowHost(
 
     /** Pill top Y: vertically centred on the camera centre for the given
      *  pill height, plus the user's vertical nudge. */
-    private fun yForSpec(s: IslandSpec, heightPx: Int): Int =
-        max(0, s.camCenterYPx - heightPx / 2 + s.dp(settings.camOffsetYDp.toFloat()))
+    private fun yForSpec(s: IslandSpec, heightPx: Int): Int {
+        val base = s.camCenterYPx - heightPx / 2 + s.dp(settings.camOffsetYDp.toFloat())
+        // Glow padding sits above the pill inside the window; shift the window up by it so the pill
+        // itself stays centred on the camera (negative y is fine with FLAG_LAYOUT_NO_LIMITS).
+        return if (s.lightGlow) base - (GLOW_PAD_DP * s.density).toInt() else max(0, base)
+    }
 
     private fun xForWidth(widthPx: Int, s: IslandSpec): Int {
         val centered = s.camCenterXPx - widthPx / 2 + s.dp(settings.camOffsetXDp.toFloat())
@@ -646,7 +655,8 @@ class IslandWindowHost(
             IslandStage.Line -> min(360f, s.screenWidthPx / s.density - 24f)
             IslandStage.Expanded -> min(368f, s.screenWidthPx / s.density - 24f)
         }
-        return s.dp(widthDp.coerceAtLeast(s.camWidthDp))
+        val base = s.dp(widthDp.coerceAtLeast(s.camWidthDp))
+        return if (s.lightGlow) base + 2 * (GLOW_PAD_DP * s.density).toInt() else base
     }
 
     private fun applyLayout() {

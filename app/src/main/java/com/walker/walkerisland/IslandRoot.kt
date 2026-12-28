@@ -12,6 +12,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -93,6 +94,13 @@ fun IslandRoot(
     Box(
         Modifier
             .fillMaxWidth()
+            .padding(if (islandSpec.lightGlow) GLOW_PAD_DP.dp else 0.dp)
+            .shadow(
+                elevation = if (islandSpec.lightGlow) 24.dp else 0.dp,
+                shape = RoundedCornerShape(corner),
+                ambientColor = Color.White.copy(alpha = 0.85f),
+                spotColor = Color.White.copy(alpha = 0.65f)
+            )
             .background(
                 Color.Black.copy(alpha = (opacity.coerceIn(0, 100) / 100f)),
                 RoundedCornerShape(corner)

@@ -467,6 +467,9 @@ class IslandSettings(context: Context) {
     var showReply: Boolean
         get() = prefs.getBoolean("show_reply", true)
         set(v) = prefs.edit().putBoolean("show_reply", v).apply()
+    var lightGlow: Boolean
+        get() = prefs.getBoolean("light_glow", false)
+        set(v) = prefs.edit().putBoolean("light_glow", v).apply()
     var groupNotifications: Boolean
         get() = prefs.getBoolean("group_notifications", true)
         set(v) = prefs.edit().putBoolean("group_notifications", v).apply()
