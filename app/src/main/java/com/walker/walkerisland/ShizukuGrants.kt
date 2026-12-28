@@ -1,5 +1,6 @@
 package com.walker.walkerisland
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import android.provider.Settings
@@ -91,6 +92,53 @@ object ShizukuGrants {
         return granted
     }
 
+    /** Grants sensitive-notification access (permission + appop) so marked notifications are not redacted. */
+    suspend fun grantSensitiveNotifications(context: Context): Boolean {
+        if (!StatusBarHider.hasPermission()) return false
+        val pkg = context.packageName
+        return runShell(
+            "pm grant $pkg android.permission.RECEIVE_SENSITIVE_NOTIFICATIONS; " +
+                "appops set $pkg RECEIVE_SENSITIVE_NOTIFICATIONS allow"
+        ).isSuccess
+    }
+
+    fun grantSensitiveNotificationsAsync(context: Context) {
+        val app = context.applicationContext
+        scope.launch { runCatching { grantSensitiveNotifications(app) } }
+    }
+
+    /**
+     * Repairs a stale accessibility binding by switching the service off and back on through secure settings,
+     * keeping every other enabled service. Useful after updates that revoke or wedge the binding.
+     */
+    suspend fun repairAccessibility(context: Context): Result<String> = withContext(Dispatchers.IO) {
+        if (!StatusBarHider.hasPermission()) {
+            return@withContext Result.failure(IllegalStateException("Shizuku permission not granted"))
+        }
+        val pkg = context.packageName
+        val full = "$pkg/com.walker.walkerisland.IslandAccessibilityService"
+        val short = ComponentName(pkg, IslandAccessibilityService::class.java.name).flattenToShortString()
+        val current = runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+        }.getOrNull().orEmpty()
+        val without = current.split(':')
+            .filter { it.isNotBlank() && it != "null" && it != full && it != short }
+            .joinToString(":")
+        val withOurs = mergeColonSeparated(without, full)
+        val commands = listOf(
+            "settings put secure accessibility_enabled 0",
+            "sleep 2",
+            if (without.isEmpty()) {
+                "settings delete secure enabled_accessibility_services"
+            } else {
+                "settings put secure enabled_accessibility_services $without"
+            },
+            "settings put secure enabled_accessibility_services $withOurs",
+            "settings put secure accessibility_enabled 1"
+        )
+        runShell(commands.joinToString("; "))
+    }
+
     fun grantWriteSecureSettingsAsync(context: Context) {
         val app = context.applicationContext
         scope.launch { runCatching { grantWriteSecureSettings(app) } }
@@ -138,7 +186,9 @@ object ShizukuGrants {
             "am set-standby-bucket $pkg active",
             "dumpsys deviceidle whitelist +$pkg",
             "pm grant $pkg android.permission.POST_NOTIFICATIONS",
-            "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS"
+            "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS",
+            "pm grant $pkg android.permission.RECEIVE_SENSITIVE_NOTIFICATIONS",
+            "appops set $pkg RECEIVE_SENSITIVE_NOTIFICATIONS allow"
         )
         runShell(commands.joinToString("; "))
     }

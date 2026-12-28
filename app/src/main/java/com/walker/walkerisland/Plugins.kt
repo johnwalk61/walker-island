@@ -478,6 +478,20 @@ class WeatherPlugin(private val settings: IslandSettings) : IslandPlugin {
                 hourlyLines += "$t  $ht"
             }
         }
+        val detailParts = mutableListOf<String>()
+        if (cur.has("uvIndex") && !cur.isNull("uvIndex")) {
+            detailParts += "UV ${cur.optDouble("uvIndex").roundToInt()}"
+        }
+        cur.optString("windSpeed").toDoubleOrNull()?.let { detailParts += "💨${(it * 3.6).roundToInt()} km/h" }
+        cur.optString("precipProbability").toDoubleOrNull()?.let { detailParts += "🌧 ${(it * 100).roundToInt()}%" }
+        val sunFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
+        daily0?.optLong("sunriseEpoch")?.takeIf { it > 0 }?.let { epoch ->
+            detailParts += "↑ ${sunFormat.format(java.util.Date(epoch * 1000))}"
+        }
+        daily0?.optLong("sunsetEpoch")?.takeIf { it > 0 }?.let { epoch ->
+            detailParts += "↓ ${sunFormat.format(java.util.Date(epoch * 1000))}"
+        }
+        val detailLine = detailParts.joinToString(" · ")
         val alerts = mutableListOf<String>()
         root.optJSONArray("alerts")?.let { arr ->
             for (i in 0 until arr.length()) {
@@ -510,6 +524,13 @@ class WeatherPlugin(private val settings: IslandSettings) : IslandPlugin {
                             color = Color(0xFFB0B0B0),
                             style = MaterialTheme.typography.bodyMedium
                         )
+                        if (detailLine.isNotBlank()) {
+                            Text(
+                                text = detailLine,
+                                color = Color(0xFFB0B0B0),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                         if (alerts.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))
                             alerts.forEach {

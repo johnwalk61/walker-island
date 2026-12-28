@@ -12,6 +12,8 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -78,6 +80,7 @@ class IslandCoordinator(context: Context) {
         StatusBarHider.registerShizukuListeners()
         ShizukuGrants.ensureListener(appContext)
         ShizukuGrants.grantWriteSecureSettingsAsync(appContext)
+        ShizukuGrants.grantSensitiveNotificationsAsync(appContext)
         StatusBarHider.forceClear()
         if (settings.suppressSystemHeadsUp) applyHeadsUpSuppression()
         host = IslandWindowHost(hostContext, controller, settings).also { it.start() }
@@ -361,19 +364,22 @@ class IslandAccessibilityService : AccessibilityService() {
                 c.onShadeVisibilityChanged(open)
             }
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
-                // Re-check during the pull/close animation so the island
-                // hides/reappears as the panel content crosses the screen.
-                if (c.shadeIsOpen()) c.onShadeVisibilityChanged(isShadeOpenNow())
+                // Re-check during the pull/close animation (and for a shade that opens
+                // without any notification card, e.g. Quick Settings only).
+                c.onShadeVisibilityChanged(isShadeOpenNow())
             }
         }
     }
 
-    /** True only when the shade window's ScrollView has a child (a
-     *  notification card) actually visible on screen. With the shade
-     *  closed the panel content is translated off-screen (bottom <= 0 or
-     *  not visible), even though the shade window/root always exists.
-     *  Only structure/bounds are read, never content. */
-    private fun isShadeOpenNow(): Boolean {
+    /**
+     * Shade open when a notification card is visible in the panel, or (fallback) when a tall SystemUI
+     * shade/quick-settings window is on screen — the latter covers Quick Settings pulled down with no
+     * notification cards showing. Only structure/bounds/titles are read, never content.
+     */
+    private fun isShadeOpenNow(): Boolean = shadeContentVisible() || isShadeOpenByWindow()
+
+    /** True only when the shade window's ScrollView has a child (a notification card) visible on screen. */
+    private fun shadeContentVisible(): Boolean {
         val root = runCatching { rootInActiveWindow }.getOrNull() ?: return false
         val obtained = mutableListOf<android.view.accessibility.AccessibilityNodeInfo>()
         try {
@@ -404,6 +410,73 @@ class IslandAccessibilityService : AccessibilityService() {
             obtained.forEach { runCatching { it.recycle() } }
             runCatching { root.recycle() }
         }
+    }
+
+    private fun isShadeOpenByWindow(): Boolean {
+        val wins = runCatching { windows }.getOrNull().orEmpty()
+        if (wins.isEmpty()) return false
+        val locked = (getSystemService(KEYGUARD_SERVICE) as? KeyguardManager)?.isKeyguardLocked == true
+        val (shadeTitles, lockTitles) = shadeTitles()
+        val mapped = wins.map { w ->
+            val b = android.graphics.Rect()
+            w.getBoundsInScreen(b)
+            ShadeWin(
+                packageName = windowPackage(w),
+                title = w.title?.toString(),
+                isSystemType = w.type == AccessibilityWindowInfo.TYPE_SYSTEM,
+                isActive = w.isActive,
+                isFocused = w.isFocused,
+                heightPx = b.height()
+            )
+        }
+        return ShadeDetection.isOpen(mapped, resources.displayMetrics.heightPixels, locked, shadeTitles, lockTitles)
+    }
+
+    private val windowPackageCache = mutableMapOf<Int, String>()
+
+    private fun windowPackage(w: AccessibilityWindowInfo): String? {
+        windowPackageCache[w.id]?.let { return it }
+        val root = runCatching { w.root }.getOrNull() ?: return null
+        val pkg = try {
+            root.packageName?.toString()
+        } finally {
+            runCatching { root.recycle() }
+        }
+        if (pkg != null) {
+            if (windowPackageCache.size >= 64) windowPackageCache.clear()
+            windowPackageCache[w.id] = pkg
+        }
+        return pkg
+    }
+
+    private var shadeTitlesLocale: String? = null
+    private var cachedShadeTitles: Pair<List<String>, List<String>> =
+        listOf("Notification shade", "Quick settings") to listOf("Lock screen")
+
+    /** Shade/quick-settings/lock-screen window titles in the device locale, read from SystemUI's own strings. */
+    private fun shadeTitles(): Pair<List<String>, List<String>> {
+        val locale = Locale.getDefault().toLanguageTag()
+        if (locale == shadeTitlesLocale) return cachedShadeTitles
+        val pkg = ShadeDetection.SYSTEM_UI
+        val res = runCatching { packageManager.getResourcesForApplication(pkg) }.getOrNull()
+        fun read(name: String): String? {
+            if (res == null) return null
+            val id = res.getIdentifier(name, "string", pkg)
+            if (id == 0) return null
+            return runCatching { res.getString(id) }.getOrNull()
+                ?.trim { it == '.' || it.isWhitespace() }
+                ?.takeIf { it.isNotBlank() }
+        }
+        val english = cachedShadeTitles
+        val titles = (
+            listOfNotNull(
+                read("accessibility_desc_notification_shade"),
+                read("accessibility_desc_quick_settings")
+            ) + english.first
+            ) to (listOfNotNull(read("accessibility_desc_lock_screen")) + english.second)
+        shadeTitlesLocale = locale
+        cachedShadeTitles = titles
+        return titles
     }
 
     override fun onInterrupt() {}

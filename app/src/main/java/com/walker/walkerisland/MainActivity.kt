@@ -577,6 +577,20 @@ private fun IslandSetupScreen() {
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Grant all island permissions via Shizuku") }
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            val result = ShizukuGrants.repairAccessibility(context)
+                            android.widget.Toast.makeText(
+                                context,
+                                if (result.isSuccess) "Accessibility binding repaired" else "Repair failed",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                            status = readStatus(context)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Repair accessibility binding") }
             }
 
             }
