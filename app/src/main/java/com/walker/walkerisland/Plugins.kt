@@ -109,6 +109,10 @@ class TimeBatteryPlugin(private val settings: IslandSettings) : IslandPlugin {
 
     private fun publishTime() {
         val c = ctx ?: return
+        if (settings.idleRotation) {
+            c.clear("time")
+            return
+        }
         if (!settings.showTime) {
             c.clear("time")
             return
@@ -175,6 +179,10 @@ class TimeBatteryPlugin(private val settings: IslandSettings) : IslandPlugin {
     private fun publishBattery() {
         val c = ctx ?: return
         val pct = batteryPct
+        if (settings.idleRotation) {
+            c.clear("battery")
+            return
+        }
         if (!settings.showBattery || pct == null) {
             c.clear("battery")
             return
@@ -355,6 +363,10 @@ class AlarmPlugin(private val settings: IslandSettings) : IslandPlugin {
 
     private fun publishAlarm() {
         val c = ctx ?: return
+        if (settings.idleRotation) {
+            c.clear("alarm")
+            return
+        }
         if (!settings.showAlarm) {
             c.clear("alarm")
             return
@@ -441,6 +453,10 @@ class WeatherPlugin(private val settings: IslandSettings) : IslandPlugin {
 
     private fun publishWeather() {
         val c = ctx ?: return
+        if (settings.idleRotation) {
+            c.clear("weather")
+            return
+        }
         if (!settings.showWeather) {
             c.clear("weather")
             return
@@ -655,6 +671,10 @@ class HousePlugin(private val settings: IslandSettings) : IslandPlugin {
 
     private fun publishHouse() {
         val c = ctx ?: return
+        if (settings.idleRotation) {
+            c.clear("house")
+            return
+        }
         if (!settings.showWalkerInfo) {
             c.clear("house")
             return

@@ -51,6 +51,7 @@ class IslandCoordinator(context: Context) {
     private val progressPlugin = ProgressPlugin(settings) { notificationListener }
     private val plugins: List<IslandPlugin> = listOf(
         TimeBatteryPlugin(settings),
+        IdleRotationPlugin(settings),
         notificationsPlugin,
         mediaPlugin,
         ConnectivityPlugin(settings),

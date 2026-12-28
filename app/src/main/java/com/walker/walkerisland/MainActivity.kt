@@ -146,6 +146,9 @@ private fun IslandSetupScreen() {
     var autoCopyCodes by remember { mutableStateOf(settings.autoCopyCodes) }
     var showReply by remember { mutableStateOf(settings.showReply) }
     var groupNotifs by remember { mutableStateOf(settings.groupNotifications) }
+    var idleRotation by remember { mutableStateOf(settings.idleRotation) }
+    var idleKinds by remember { mutableStateOf(settings.idleKinds) }
+    var idleCycle by remember { mutableStateOf(settings.idleCycleSeconds) }
     var quietOn by remember { mutableStateOf(settings.quietHoursOn) }
     var quietStart by remember { mutableStateOf(settings.quietStartHour) }
     var quietEnd by remember { mutableStateOf(settings.quietEndHour) }
@@ -608,6 +611,52 @@ private fun IslandSetupScreen() {
             }
             ToggleRow("📶 Connectivity & hotspot", showConnectivity) {
                 showConnectivity = it; settings.showConnectivity = it; IslandServices.coordinator?.refreshAll()
+            }
+
+            ToggleRow("🔄 Idle rotation (one alternating entry)", idleRotation) {
+                idleRotation = it; settings.idleRotation = it; IslandServices.coordinator?.refreshAll()
+            }
+            if (idleRotation) {
+                ToggleRow("🕐 Clock", "clock" in idleKinds) { checked ->
+                    idleKinds = if (checked) idleKinds + "clock" else idleKinds - "clock"
+                    settings.idleKinds = idleKinds; IslandServices.coordinator?.refreshAll()
+                }
+                ToggleRow("📅 Date", "date" in idleKinds) { checked ->
+                    idleKinds = if (checked) idleKinds + "date" else idleKinds - "date"
+                    settings.idleKinds = idleKinds; IslandServices.coordinator?.refreshAll()
+                }
+                ToggleRow("🔋 Battery", "battery" in idleKinds) { checked ->
+                    idleKinds = if (checked) idleKinds + "battery" else idleKinds - "battery"
+                    settings.idleKinds = idleKinds; IslandServices.coordinator?.refreshAll()
+                }
+                ToggleRow("🌡️ Weather", "weather" in idleKinds) { checked ->
+                    idleKinds = if (checked) idleKinds + "weather" else idleKinds - "weather"
+                    settings.idleKinds = idleKinds; IslandServices.coordinator?.refreshAll()
+                }
+                ToggleRow("🏠 House checklist", "house" in idleKinds) { checked ->
+                    idleKinds = if (checked) idleKinds + "house" else idleKinds - "house"
+                    settings.idleKinds = idleKinds; IslandServices.coordinator?.refreshAll()
+                }
+                ToggleRow("⏰ Next alarm", "alarm" in idleKinds) { checked ->
+                    idleKinds = if (checked) idleKinds + "alarm" else idleKinds - "alarm"
+                    settings.idleKinds = idleKinds; IslandServices.coordinator?.refreshAll()
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Switch every ${idleCycle}s",
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = {
+                        idleCycle = (idleCycle - 1).coerceAtLeast(3); settings.idleCycleSeconds = idleCycle
+                    }) { Text("−") }
+                    TextButton(onClick = {
+                        idleCycle = (idleCycle + 1).coerceAtMost(30); settings.idleCycleSeconds = idleCycle
+                    }) { Text("+") }
+                }
             }
             ToggleRow("🔦 Flashlight indicator", showTorch) {
                 showTorch = it; settings.showTorch = it; IslandServices.coordinator?.refreshAll()

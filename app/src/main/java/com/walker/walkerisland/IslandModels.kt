@@ -470,6 +470,18 @@ class IslandSettings(context: Context) {
     var groupNotifications: Boolean
         get() = prefs.getBoolean("group_notifications", true)
         set(v) = prefs.edit().putBoolean("group_notifications", v).apply()
+    var idleRotation: Boolean
+        get() = prefs.getBoolean("idle_rotation", false)
+        set(v) = prefs.edit().putBoolean("idle_rotation", v).apply()
+    var idleKinds: Set<String>
+        get() = prefs.getStringSet(
+            "idle_kinds",
+            setOf("clock", "date", "battery", "weather", "house")
+        )?.toSet() ?: setOf("clock", "date", "battery", "weather", "house")
+        set(v) = prefs.edit().putStringSet("idle_kinds", v).apply()
+    var idleCycleSeconds: Int
+        get() = prefs.getInt("idle_cycle_seconds", 6).coerceIn(3, 30)
+        set(v) = prefs.edit().putInt("idle_cycle_seconds", v.coerceIn(3, 30)).apply()
     /** House status from Walker Info (which gets it from Home Assistant). */
     var showWalkerInfo: Boolean
         get() = prefs.getBoolean("show_walker_info", true)

@@ -1,5 +1,13 @@
 package com.walker.walkerisland
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
+
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
@@ -334,6 +342,25 @@ private fun LineRow(item: IslandItem, camWidthDp: Float, height: androidx.compos
 
 @Composable
 private fun CompactCellView(cell: CompactCell) {
+    // The rotating idle entry flips up like a dice face on every switch.
+    if (cell.key.startsWith("idle.cell")) {
+        AnimatedContent(
+            targetState = cell.iconText.orEmpty() to cell.text.orEmpty(),
+            transitionSpec = {
+                (slideInVertically(tween(280)) { it } + fadeIn(tween(200))) togetherWith
+                    (slideOutVertically(tween(280)) { -it } + fadeOut(tween(160)))
+            },
+            label = "idleFlip"
+        ) { (icon, value) ->
+            CompactCellRow(cell.copy(iconText = icon.ifBlank { null }, text = value.ifBlank { null }))
+        }
+        return
+    }
+    CompactCellRow(cell)
+}
+
+@Composable
+private fun CompactCellRow(cell: CompactCell) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.padding(horizontal = 5.dp)
