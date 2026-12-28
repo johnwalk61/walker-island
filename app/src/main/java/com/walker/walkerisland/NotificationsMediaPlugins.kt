@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.service.notification.StatusBarNotification
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -258,6 +259,12 @@ class NotificationsPlugin(
     override fun onStart(ctx: PluginContext) {
         this.ctx = ctx
         refresh()
+        ctx.scope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(15_000L)
+                runCatching { clearExpiredEntries() }
+            }
+        }
     }
 
     override fun onStop() {
@@ -302,6 +309,22 @@ class NotificationsPlugin(
             c?.clear("notif/$sbnKey")
         }
         IslandServices.coordinator?.dismissNotificationCapsule(sbnKey)
+    }
+
+    private fun clearExpiredEntries() {
+        val c = ctx ?: return
+        val minutes = settings.notifAutoClearMinutes
+        if (minutes <= 0) return
+        val cutoff = System.currentTimeMillis() - minutes * 60_000L
+        val affected = mutableSetOf<String>()
+        for ((pkg, byKey) in groupEntries) {
+            val expired = byKey.values
+                .filter { !it.isCall && !it.isOngoing && it.timeMs < cutoff }
+                .map { it.sbnKey }
+            expired.forEach { byKey.remove(it); knownKeys.remove(it) }
+            if (expired.isNotEmpty()) affected += pkg
+        }
+        affected.forEach { publishGroup(c, it) }
     }
 
     private fun removeEntry(c: PluginContext, pkg: String, sbnKey: String) {
@@ -443,6 +466,11 @@ class NotificationsPlugin(
         )
     }
 
+    private fun isCallMini(sbn: StatusBarNotification): Boolean =
+        sbn.notification.category == Notification.CATEGORY_CALL ||
+            sbn.packageName.contains("dialer", ignoreCase = true) ||
+            sbn.packageName.contains("telecom", ignoreCase = true)
+
     private fun publishOne(
         sbn: StatusBarNotification,
         fromPosted: Boolean,
@@ -457,6 +485,16 @@ class NotificationsPlugin(
         if (sbn.packageName == "android") return
         val itemKey = "notif/${sbn.key}"
         knownKeys += sbn.key
+        if (sbn.packageName in settings.mutedPackages) {
+            removeEntry(c, sbn.packageName, sbn.key)
+            return
+        }
+        if (settings.notifAutoClearMinutes > 0 && !isCallMini(sbn) && !sbn.isOngoing &&
+            sbn.postTime < System.currentTimeMillis() - settings.notifAutoClearMinutes * 60_000L
+        ) {
+            removeEntry(c, sbn.packageName, sbn.key)
+            return
+        }
         if (!settings.showNotifications) {
             removeEntry(c, sbn.packageName, sbn.key)
             return
@@ -669,7 +707,9 @@ class MediaPlugin(
     private var registered = false
     private var controller: MediaController? = null
     private var lyricsFetchedFor: String? = null
-    private var lyricsLines: List<String> = emptyList()
+    private var lyricsLines: List<LyricLine> = emptyList()
+
+    private data class LyricLine(val timeMs: Long, val text: String)
 
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener {
         refresh()
@@ -727,6 +767,7 @@ class MediaPlugin(
         val playing = state == PlaybackState.STATE_PLAYING
         val pkg = active.packageName
         val controls = active.transportControls
+        val positionMs = active.playbackState?.position ?: 0L
         maybeFetchLyrics(c, title, artist)
         // Slide gestures treat only *playing* media as live (a paused
         // session shouldn't swallow volume slides as track skips).
@@ -750,10 +791,12 @@ class MediaPlugin(
                 expanded = ExpandedContent {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         if (artwork != null) {
+                            var artworkExpanded by remember { mutableStateOf(false) }
                             Image(
                                 artwork.asImageBitmap(),
                                 contentDescription = null,
-                                modifier = Modifier.size(72.dp)
+                                modifier = Modifier.size(if (artworkExpanded) 200.dp else 72.dp)
+                                    .clickable { artworkExpanded = !artworkExpanded }
                             )
                             Spacer(Modifier.height(8.dp))
                         }
@@ -782,13 +825,24 @@ class MediaPlugin(
                         }
                         if (lyricsLines.isNotEmpty()) {
                             Spacer(Modifier.height(10.dp))
-                            Text(
-                                text = lyricsLines.joinToString("\n"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFB0B0B0),
-                                maxLines = 8,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                            )
+                            val currentLine = lyricsLines.indexOfLast { it.timeMs <= positionMs }.coerceAtLeast(0)
+                            val from = (currentLine - 2).coerceAtLeast(0)
+                            lyricsLines.subList(from, minOf(lyricsLines.size, from + 6))
+                                .forEachIndexed { offset, line ->
+                                    val isCurrent = from + offset == currentLine
+                                    Text(
+                                        text = line.text,
+                                        style = if (isCurrent) {
+                                            MaterialTheme.typography.bodyMedium
+                                        } else {
+                                            MaterialTheme.typography.bodySmall
+                                        },
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isCurrent) Color.White else Color(0xFFB0B0B0),
+                                        maxLines = 1,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                    )
+                                }
                         }
                     }
                 },
@@ -818,7 +872,7 @@ class MediaPlugin(
         }
     }
 
-    private fun fetchLyrics(title: String, artist: String): List<String> = runCatching {
+    private fun fetchLyrics(title: String, artist: String): List<LyricLine> = runCatching {
         val query = listOf("track_name" to title, "artist_name" to artist)
             .joinToString("&") { (k, v) -> "$k=${android.net.Uri.encode(v)}" }
         val conn = (URL("https://lrclib.net/api/get?$query").openConnection() as HttpURLConnection).apply {
@@ -829,11 +883,25 @@ class MediaPlugin(
         val body = conn.inputStream.bufferedReader().use { it.readText() }
         conn.disconnect()
         val root = JSONObject(body)
-        val raw = root.optString("syncedLyrics").ifBlank { root.optString("plainLyrics") }
-        raw.lines()
-            .map { it.replace(Regex("^\\[\\d{1,2}:\\d{2}([.:]\\d+)?\\]\\s*"), "").trim() }
+        val synced = root.optString("syncedLyrics")
+        if (synced.isNotBlank()) {
+            val parsed = synced.lines().mapNotNull { line ->
+                val m = Regex("^\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?\\]\\s*(.*)$").find(line.trim())
+                    ?: return@mapNotNull null
+                val text = m.groupValues[4]
+                if (text.isBlank()) return@mapNotNull null
+                val mins = m.groupValues[1].toLongOrNull() ?: return@mapNotNull null
+                val secs = m.groupValues[2].toLongOrNull() ?: return@mapNotNull null
+                val fracMs = m.groupValues[3].padEnd(3, '0').take(3).toLongOrNull() ?: 0L
+                LyricLine(mins * 60_000L + secs * 1000L + fracMs, text)
+            }
+            if (parsed.isNotEmpty()) return@runCatching parsed.take(80)
+        }
+        root.optString("plainLyrics").lines()
+            .map { it.trim() }
             .filter { it.isNotBlank() }
             .take(8)
+            .mapIndexed { index, line -> LyricLine(index * 4_000L, line) }
     }.getOrDefault(emptyList())
 
     private fun activeSessions(): List<MediaController> {

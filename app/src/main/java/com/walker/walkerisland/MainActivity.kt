@@ -149,6 +149,16 @@ private fun IslandSetupScreen() {
     var idleRotation by remember { mutableStateOf(settings.idleRotation) }
     var idleKinds by remember { mutableStateOf(settings.idleKinds) }
     var idleCycle by remember { mutableStateOf(settings.idleCycleSeconds) }
+    var notifAutoClear by remember { mutableStateOf(settings.notifAutoClearMinutes) }
+    var mutedPkgs by remember { mutableStateOf(settings.mutedPackages) }
+    val knownNotifPkgs by remember {
+        mutableStateOf(
+            runCatching {
+                IslandServices.notificationListener?.activeNotifications
+                    ?.map { it.packageName }?.toSortedSet().orEmpty()
+            }.getOrDefault(emptySet())
+        )
+    }
     var quietOn by remember { mutableStateOf(settings.quietHoursOn) }
     var quietStart by remember { mutableStateOf(settings.quietStartHour) }
     var quietEnd by remember { mutableStateOf(settings.quietEndHour) }
@@ -596,6 +606,19 @@ private fun IslandSetupScreen() {
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Repair accessibility binding") }
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            val result = ShizukuGrants.restartIsland(context)
+                            android.widget.Toast.makeText(
+                                context,
+                                if (result.isSuccess) "Island restarting" else "Restart failed",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Restart island (Shizuku)") }
             }
 
             }
@@ -779,6 +802,48 @@ private fun IslandSetupScreen() {
             }
             ToggleRow("👥 Group notifications by app", groupNotifs) {
                 groupNotifs = it; settings.groupNotifications = it; IslandServices.coordinator?.refreshAll()
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Auto-clear notifications after",
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = {
+                    notifAutoClear = (notifAutoClear - 5).coerceAtLeast(0)
+                    settings.notifAutoClearMinutes = notifAutoClear
+                }) { Text("−") }
+                Text(if (notifAutoClear <= 0) "Off" else "$notifAutoClear min")
+                TextButton(onClick = {
+                    notifAutoClear = (notifAutoClear + 5).coerceAtMost(120)
+                    settings.notifAutoClearMinutes = notifAutoClear
+                    IslandServices.coordinator?.refreshAll()
+                }) { Text("+") }
+            }
+            Text("Muted apps", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            if (knownNotifPkgs.isEmpty() && mutedPkgs.isEmpty()) {
+                Text(
+                    "No active notification apps right now.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            (knownNotifPkgs + mutedPkgs).sorted().forEach { pkg ->
+                val label = remember(pkg) {
+                    runCatching {
+                        context.packageManager.getApplicationLabel(
+                            context.packageManager.getApplicationInfo(pkg, 0)
+                        ).toString()
+                    }.getOrDefault(pkg)
+                }
+                ToggleRow(if (label == pkg) pkg else "$label ($pkg)", pkg !in mutedPkgs) { checked ->
+                    mutedPkgs = if (checked) mutedPkgs - pkg else mutedPkgs + pkg
+                    settings.mutedPackages = mutedPkgs
+                    IslandServices.coordinator?.refreshAll()
+                }
             }
             ToggleRow("🌙 Quiet hours (no pop-ups)", quietOn) {
                 quietOn = it; settings.quietHoursOn = it

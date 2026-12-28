@@ -470,6 +470,12 @@ class IslandSettings(context: Context) {
     var groupNotifications: Boolean
         get() = prefs.getBoolean("group_notifications", true)
         set(v) = prefs.edit().putBoolean("group_notifications", v).apply()
+    var mutedPackages: Set<String>
+        get() = prefs.getStringSet("muted_packages", emptySet())?.toSet() ?: emptySet()
+        set(v) = prefs.edit().putStringSet("muted_packages", v).apply()
+    var notifAutoClearMinutes: Int
+        get() = prefs.getInt("notif_auto_clear_minutes", 0).coerceIn(0, 120)
+        set(v) = prefs.edit().putInt("notif_auto_clear_minutes", v.coerceIn(0, 120)).apply()
     var idleRotation: Boolean
         get() = prefs.getBoolean("idle_rotation", false)
         set(v) = prefs.edit().putBoolean("idle_rotation", v).apply()

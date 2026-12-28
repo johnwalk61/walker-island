@@ -151,6 +151,45 @@ object ShizukuGrants {
     }
 
     /** The one-tap setup: appops, accessibility + notification listener switches, standby/battery, runtime grants. */
+    /**
+     * Force-stops and relaunches the island through the Shizuku shell, restoring its accessibility and
+     * notification-listener enables first so the relaunch rebinds cleanly.
+     */
+    suspend fun restartIsland(context: Context): Result<String> = withContext(Dispatchers.IO) {
+        if (!StatusBarHider.hasPermission()) {
+            return@withContext Result.failure(IllegalStateException("Shizuku permission not granted"))
+        }
+        val pkg = context.packageName
+        val accessibility = "$pkg/com.walker.walkerisland.IslandAccessibilityService"
+        val listener = "$pkg/com.walker.walkerisland.IslandNotificationListener"
+        val a11yEnabled = runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+        }.getOrNull().orEmpty().split(':').contains(accessibility)
+        val listenerEnabled = runCatching {
+            android.app.NotificationManager::class.java
+            context.packageName
+        }.isSuccess && runCatching {
+            androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(context).contains(pkg)
+        }.getOrDefault(false)
+        val mergedA11y = mergeColonSeparated(
+            runCatching {
+                Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+            }.getOrNull(),
+            accessibility
+        )
+        val commands = buildList {
+            add("am force-stop $pkg")
+            if (a11yEnabled) {
+                add("settings put secure enabled_accessibility_services $mergedA11y")
+                add("settings put secure accessibility_enabled 1")
+            }
+            if (listenerEnabled) add("cmd notification allow_listener $listener")
+            add("sleep 1")
+            add("am start -n $pkg/com.walker.walkerisland.MainActivity")
+        }
+        runShell(commands.joinToString("; "))
+    }
+
     suspend fun autoGrantSetup(context: Context): Result<String> = withContext(Dispatchers.IO) {
         if (!StatusBarHider.hasPermission()) {
             return@withContext Result.failure(IllegalStateException("Shizuku permission not granted"))
