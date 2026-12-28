@@ -16,6 +16,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -83,6 +87,73 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** Label of the setting row to scroll to and highlight after a search jump (plain holder, read at composition). */
+private object SettingsSearchHighlight {
+    @Volatile var label: String? = null
+}
+
+private data class SettingsSearchEntry(val title: String, val section: SetupSection, val keywords: String = "")
+
+private val SETTINGS_INDEX = listOf(
+    SettingsSearchEntry("Display over other apps", SetupSection.Permissions, "overlay draw"),
+    SettingsSearchEntry("Accessibility service", SetupSection.Permissions, "a11y service binding"),
+    SettingsSearchEntry("Notification access", SetupSection.Permissions, "listener"),
+    SettingsSearchEntry("Post notifications", SetupSection.Permissions, "permission notify"),
+    SettingsSearchEntry("Calendar (today's events in pop-ups)", SetupSection.Permissions, "calendar events permission"),
+    SettingsSearchEntry("Location (Wi-Fi network name)", SetupSection.Permissions, "location wifi ssid"),
+    SettingsSearchEntry("Battery unrestricted", SetupSection.Permissions, "battery optimization ignore"),
+    SettingsSearchEntry("Shizuku (status-bar hiding)", SetupSection.Permissions, "shizuku"),
+    SettingsSearchEntry("Grant all island permissions via Shizuku", SetupSection.Permissions, "auto setup grant shizuku one tap"),
+    SettingsSearchEntry("Repair accessibility binding", SetupSection.Permissions, "repair accessibility shizuku rebind"),
+    SettingsSearchEntry("Restart island (Shizuku)", SetupSection.Permissions, "restart relaunch shizuku"),
+    SettingsSearchEntry("🕐 Time next to the camera", SetupSection.WhatToShow, "clock time"),
+    SettingsSearchEntry("🔋 Battery", SetupSection.WhatToShow, "battery percent pinned"),
+    SettingsSearchEntry("🎵 Now playing media", SetupSection.WhatToShow, "music media player"),
+    SettingsSearchEntry("📶 Connectivity & hotspot", SetupSection.WhatToShow, "wifi bluetooth hotspot connectivity"),
+    SettingsSearchEntry("🔄 Idle rotation (one alternating entry)", SetupSection.WhatToShow, "rotation alternating idle flip dice cycle"),
+    SettingsSearchEntry("🕐 Clock", SetupSection.WhatToShow, "idle clock"),
+    SettingsSearchEntry("📅 Date", SetupSection.WhatToShow, "idle date"),
+    SettingsSearchEntry("🌡️ Weather", SetupSection.WhatToShow, "idle weather temperature"),
+    SettingsSearchEntry("🏠 House checklist", SetupSection.WhatToShow, "idle house walker info checklist"),
+    SettingsSearchEntry("⏰ Next alarm", SetupSection.WhatToShow, "idle alarm")
+) + SettingsRowEntries()
+
+private fun SettingsRowEntries(): List<SettingsSearchEntry> = listOf(
+    SettingsSearchEntry("🔦 Flashlight indicator", SetupSection.WhatToShow, "torch flashlight"),
+    SettingsSearchEntry("🗓 Next calendar event", SetupSection.WhatToShow, "calendar event"),
+    SettingsSearchEntry("⏱ Timer / stopwatch", SetupSection.WhatToShow, "timer stopwatch countdown"),
+    SettingsSearchEntry("🔕 Silent / vibrate / DND", SetupSection.WhatToShow, "sound mode do not disturb"),
+    SettingsSearchEntry("📥 Download progress", SetupSection.WhatToShow, "download progress transfer"),
+    SettingsSearchEntry("🧭 Navigation", SetupSection.WhatToShow, "navigation directions"),
+    SettingsSearchEntry("✈️ Airplane / saver state", SetupSection.WhatToShow, "airplane battery saver device state"),
+    SettingsSearchEntry("📳 Haptic feedback", SetupSection.WhatToShow, "vibration buzz haptics"),
+    SettingsSearchEntry("Hide island inside Walker Island app", SetupSection.WhatToShow, "hide own app"),
+    SettingsSearchEntry("🔔 Notifications", SetupSection.Notifications, "notifications mirror"),
+    SettingsSearchEntry("🙈 Hide persistent notifications", SetupSection.Notifications, "persistent ongoing hide"),
+    SettingsSearchEntry("📩 New-notification pop-up capsule", SetupSection.Notifications, "capsule popup pop-up lower"),
+    SettingsSearchEntry("🔑 Auto-copy codes from texts & email", SetupSection.Notifications, "otp auto copy clipboard codes sms email"),
+    SettingsSearchEntry("💬 Inline reply in expanded notifications", SetupSection.Notifications, "reply inline send message"),
+    SettingsSearchEntry("👥 Group notifications by app", SetupSection.Notifications, "group notifications app siblings"),
+    SettingsSearchEntry("Auto-clear notifications after", SetupSection.Notifications, "auto clear expire minutes timeout"),
+    SettingsSearchEntry("Muted apps", SetupSection.Notifications, "mute block apps packages"),
+    SettingsSearchEntry("Capsule duration", SetupSection.Notifications, "capsule seconds duration"),
+    SettingsSearchEntry("🌙 Quiet hours (no pop-ups)", SetupSection.Notifications, "quiet hours dnd night"),
+    SettingsSearchEntry("🔇 Suppress system heads-up pop-ups", SetupSection.Notifications, "heads-up suppress heads up"),
+    SettingsSearchEntry("Compact order", SetupSection.CompactOrder, "order priority compact cells"),
+    SettingsSearchEntry("↔️ Fat finger mode (spread icons across pill)", SetupSection.PillCamera, "fat finger spread icons wide touch"),
+    SettingsSearchEntry("Pill width (fixed)", SetupSection.PillCamera, "width fixed pill size"),
+    SettingsSearchEntry("Pill height offset (0 = auto)", SetupSection.PillCamera, "height offset pill"),
+    SettingsSearchEntry("Pill opacity (translucent)", SetupSection.PillCamera, "opacity translucent transparent"),
+    SettingsSearchEntry("Horizontal", SetupSection.PillCamera, "horizontal camera offset x"),
+    SettingsSearchEntry("Vertical", SetupSection.PillCamera, "vertical camera offset y"),
+    SettingsSearchEntry("Check for updates", SetupSection.UpdatesBackup, "update github version"),
+    SettingsSearchEntry("Export settings", SetupSection.UpdatesBackup, "backup export"),
+    SettingsSearchEntry("Restore settings", SetupSection.UpdatesBackup, "backup restore import"),
+    SettingsSearchEntry("Peek test island", SetupSection.Test, "test peek"),
+    SettingsSearchEntry("Send test notification", SetupSection.Test, "test notification send"),
+    SettingsSearchEntry("Test progress notification", SetupSection.Test, "test progress download")
+)
+
 private data class PermStatus(val overlay: Boolean, val accessibility: Boolean, val notifListener: Boolean,
                               val batteryOk: Boolean, val climateFound: Boolean, val infoFound: Boolean,
                               val shizukuInstalled: Boolean, val shizukuRunning: Boolean, val shizukuGranted: Boolean,
@@ -149,6 +220,7 @@ private fun IslandSetupScreen() {
     var idleRotation by remember { mutableStateOf(settings.idleRotation) }
     var idleKinds by remember { mutableStateOf(settings.idleKinds) }
     var idleCycle by remember { mutableStateOf(settings.idleCycleSeconds) }
+    var searchQuery by remember { mutableStateOf("") }
     var notifAutoClear by remember { mutableStateOf(settings.notifAutoClearMinutes) }
     var mutedPkgs by remember { mutableStateOf(settings.mutedPackages) }
     val knownNotifPkgs by remember {
@@ -326,7 +398,7 @@ private fun IslandSetupScreen() {
                 title = { Text(section?.label ?: "Walker Island") },
                 navigationIcon = {
                     if (section != null) {
-                        TextButton(onClick = { section = null }) { Text("←") }
+                        TextButton(onClick = { section = null; SettingsSearchHighlight.label = null }) { Text("←") }
                     }
                 }
             )
@@ -345,6 +417,61 @@ private fun IslandSetupScreen() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            if (section == null) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("Search settings") },
+                    singleLine = true,
+                    trailingIcon = {
+                        if (searchQuery.isNotBlank()) {
+                            TextButton(onClick = { searchQuery = "" }) { Text("✕") }
+                        }
+                    }
+                )
+                if (searchQuery.isNotBlank()) {
+                    val query = searchQuery.trim().lowercase()
+                    val results = SETTINGS_INDEX.filter {
+                        query in it.title.lowercase() || query in it.keywords.lowercase()
+                    }
+                    if (results.isEmpty()) {
+                        Text(
+                            "No settings match “$searchQuery”",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    results.forEach { entry ->
+                        Card(
+                            Modifier.fillMaxWidth().clickable {
+                                SettingsSearchHighlight.label = entry.title
+                                section = entry.section
+                                searchQuery = ""
+                            }
+                        ) {
+                            Row(
+                                Modifier.padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        entry.title,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        entry.section.label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text("›", style = MaterialTheme.typography.titleLarge)
+                            }
+                        }
+                    }
+                }
+            }
             when (section) {
                 null -> {
                     val sectionRows = listOf(
@@ -357,9 +484,13 @@ private fun IslandSetupScreen() {
                         SetupSection.UpdatesBackup to "GitHub updates and settings backup",
                         SetupSection.Test to "Peek and notification tests"
                     )
-                    sectionRows.forEach { (sec, subtitle) ->
+                    val visibleSections = if (searchQuery.isBlank()) sectionRows else emptyList()
+                    visibleSections.forEach { (sec, subtitle) ->
                         Card(
-                            Modifier.fillMaxWidth().clickable { section = sec }
+                            Modifier.fillMaxWidth().clickable {
+                                SettingsSearchHighlight.label = null
+                                section = sec
+                            }
                         ) {
                             Row(
                                 Modifier.padding(16.dp),
@@ -1080,7 +1211,19 @@ private fun IslandSetupScreen() {
 
 @Composable
 private fun PermRow(title: String, subtitle: String, granted: Boolean, buttonText: String = "Open", onClick: () -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
+    val highlighted = SettingsSearchHighlight.label == title
+    val bringIntoView = remember { BringIntoViewRequester() }
+    LaunchedEffect(highlighted) {
+        if (highlighted) runCatching { bringIntoView.bringIntoView() }
+    }
+    Card(
+        Modifier.fillMaxWidth().bringIntoViewRequester(bringIntoView),
+        colors = if (highlighted) {
+            CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
+        } else {
+            CardDefaults.cardColors()
+        }
+    ) {
         Row(
             Modifier.padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -1130,8 +1273,19 @@ private fun compactCategoryLabel(cat: String): String = when (cat) {
 
 @Composable
 private fun ToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val highlighted = SettingsSearchHighlight.label == title
+    val bringIntoView = remember { BringIntoViewRequester() }
+    LaunchedEffect(highlighted) {
+        if (highlighted) runCatching { bringIntoView.bringIntoView() }
+    }
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        Modifier.fillMaxWidth()
+            .bringIntoViewRequester(bringIntoView)
+            .background(
+                if (highlighted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                else androidx.compose.ui.graphics.Color.Transparent
+            )
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
