@@ -36,6 +36,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.min
@@ -131,6 +132,49 @@ fun compactSelection(
         if (cells >= MAX_COMPACT_ITEMS || out.size >= MAX_COMPACT_ITEMS) break
     }
     return out
+}
+
+const val MAX_SIDE_STACK_ITEMS = 5
+
+/** Individual notifications not represented by the selected compact
+ *  items (summed over their representations). */
+fun notificationOverflowCount(reps: List<NotificationRep>, selectedKeys: Set<String>): Int =
+    reps.filter { it.itemKey !in selectedKeys }.sumOf { it.count }
+
+/** Overflow representations, newest first, capped at [max]. */
+fun hiddenNotificationReps(
+    reps: List<NotificationRep>,
+    selectedKeys: Set<String>,
+    max: Int
+): List<NotificationRep> =
+    reps.filter { it.itemKey !in selectedKeys }.sortedByDescending { it.timeMs }.take(max)
+
+/** The synthetic "+N" overflow cell, or null when nothing overflows. */
+fun overflowCellFor(count: Int): CompactCell? =
+    if (count > 0) CompactCell(NOTIFICATION_OVERFLOW_CELL_KEY, text = "+$count") else null
+
+enum class OverflowPlacement { LEFT, RIGHT, NONE }
+
+/** Where the overflow cell fits: in spread mode prefer the right side,
+ *  then the left; in legacy mode the right end if the outer slack
+ *  absorbs it. NONE = don't show it this frame. Shared by the UI row
+ *  and the tap hit-mapping so they always agree. */
+fun overflowPlacement(
+    cell: CompactCell,
+    layout: CompactLayout,
+    spread: Boolean,
+    fontScale: Float
+): OverflowPlacement {
+    val w = cell.estimatedWidthDp(fontScale)
+    return if (spread) {
+        when {
+            layout.rightEstDp + w <= layout.sideWidthDp -> OverflowPlacement.RIGHT
+            layout.leftEstDp + w <= layout.sideWidthDp -> OverflowPlacement.LEFT
+            else -> OverflowPlacement.NONE
+        }
+    } else {
+        if (layout.outerSpacerDp * 2f >= w) OverflowPlacement.RIGHT else OverflowPlacement.NONE
+    }
 }
 
 /** Fixed-width compact layout: dynamic cells split across both sides
@@ -239,7 +283,9 @@ fun compactLayout(
 class IslandWindowHost(
     private val context: Context,
     private val controller: IslandController,
-    private val settings: IslandSettings
+    private val settings: IslandSettings,
+    private val notificationReps: StateFlow<List<NotificationRep>>,
+    private val allListFocus: MutableStateFlow<String?>
 ) : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner {
 
     private val lifecycleRegistry = LifecycleRegistry(this)
@@ -275,6 +321,9 @@ class IslandWindowHost(
     private var progressPillView: ComposeView? = null
     private var progressPillParams: WindowManager.LayoutParams? = null
     private val progressPillState = MutableStateFlow<ProgressPillUi?>(null)
+    private var sideStackView: ComposeView? = null
+    private var sideStackParams: WindowManager.LayoutParams? = null
+    private val sideStackState = MutableStateFlow<SideStackUi?>(null)
     @Volatile private var showing = false
 
     init {
@@ -354,6 +403,7 @@ class IslandWindowHost(
                         opacityPct = islandOpacityPct,
                         compactOrder = compactOrder,
                         spreadCompactIcons = spreadCompactIcons,
+                        notificationReps = notificationReps,
                         onOpenItem = { item -> openItemTarget(item) },
                         onOpenSettings = { openSettings() }
                     )
@@ -586,6 +636,49 @@ class IslandWindowHost(
         runCatching { windowManager.addView(pView, pParams) }
             .onFailure { android.util.Log.w("WalkerIsland", "progress pill addView failed: ${it.message}") }
         pView.visibility = View.GONE
+        // Side stack: icons of notifications that don't fit the compact
+        // pill, hanging below the pill's right end (opt-in; hidden while
+        // a capsule or the progress pill occupies that space).
+        val stView = ComposeView(context).apply {
+            setViewTreeLifecycleOwner(this@IslandWindowHost)
+            setViewTreeSavedStateRegistryOwner(this@IslandWindowHost)
+            setViewTreeViewModelStoreOwner(this@IslandWindowHost)
+            setContent {
+                androidx.compose.material3.MaterialTheme(
+                    colorScheme = androidx.compose.material3.darkColorScheme()
+                ) {
+                    SideStackContent(
+                        state = sideStackState,
+                        opacityPct = islandOpacityPct,
+                        onRepTap = { onSideRepTap(it) },
+                        onOverflowTap = { onSideOverflowTap() }
+                    )
+                }
+            }
+        }
+        val stWidth = s.dp(52f)
+        val stParams = WindowManager.LayoutParams(
+            stWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= 28) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            x = xForWidth(stWidth, s)
+            y = progressPillY(s)
+        }
+        sideStackView = stView
+        sideStackParams = stParams
+        runCatching { windowManager.addView(stView, stParams) }
+            .onFailure { android.util.Log.w("WalkerIsland", "side stack addView failed: ${it.message}") }
+        stView.visibility = View.GONE
         view.visibility = if (controller.stage.value == IslandStage.Hidden) View.GONE else View.VISIBLE
         showing = true
         lifecycleRegistry.currentState = Lifecycle.State.RESUMED
@@ -594,6 +687,9 @@ class IslandWindowHost(
         }
         scope.launch {
             controller.items.collect { applyLayout() }
+        }
+        scope.launch {
+            notificationReps.collect { applySideStackLayout() }
         }
     }
 
@@ -613,6 +709,10 @@ class IslandWindowHost(
         progressPillView?.let { runCatching { windowManager.removeViewImmediate(it) } }
         progressPillView = null
         progressPillParams = null
+        sideStackState.value = null
+        sideStackView?.let { runCatching { windowManager.removeViewImmediate(it) } }
+        sideStackView = null
+        sideStackParams = null
         composeView = null
         touchView = null
         touchParams = null
@@ -699,6 +799,7 @@ class IslandWindowHost(
         }
         applyCapsuleLayout()
         applyProgressPillLayout()
+        applySideStackLayout()
     }
 
     private fun compactHeightPx(s: IslandSpec): Int {
@@ -833,16 +934,74 @@ class IslandWindowHost(
             capsuleState.value == null &&
             (stage == IslandStage.Compact || stage == IslandStage.Line)
         pView.visibility = if (visible) View.VISIBLE else View.GONE
-        if (!visible) return
+        if (!visible) {
+            applySideStackLayout()
+            return
+        }
         val w = s.dp(s.compactWidthDp)
         pParams.width = w
         pParams.x = xForWidth(w, s)
         pParams.y = progressPillY(s)
         runCatching { windowManager.updateViewLayout(pView, pParams) }
+        applySideStackLayout()
     }
 
     private fun progressPillY(s: IslandSpec): Int =
         yForSpec(s, compactHeightPx(s)) + compactHeightPx(s) + s.dp(8f)
+
+    private fun computeSideStack(): SideStackUi? {
+        if (!settings.sideNotificationStack) return null
+        if (controller.stage.value != IslandStage.Compact) return null
+        val s = spec.value
+        val selected = compactSelection(
+            controller.items.value.values, s.compactWidthDp, settings.compactOrder,
+            fontScale, s.camWidthDp, settings.spreadCompactIcons
+        )
+        val selectedKeys = selected.map { it.key }.toSet()
+        val hidden = hiddenNotificationReps(
+            notificationReps.value, selectedKeys, MAX_SIDE_STACK_ITEMS
+        )
+        if (hidden.isEmpty()) return null
+        return SideStackUi(hidden, notificationOverflowCount(notificationReps.value, selectedKeys))
+    }
+
+    private fun applySideStackLayout() {
+        val v = sideStackView ?: return
+        val p = sideStackParams ?: return
+        if (!showing) return
+        val s = spec.value
+        // Capsule / progress pill already occupy the below-pill space.
+        val blocked = capsuleState.value != null || progressPillState.value != null
+        val ui = if (blocked) null else computeSideStack()
+        sideStackState.value = ui
+        v.visibility = if (ui != null) View.VISIBLE else View.GONE
+        if (ui == null) return
+        val widthPx = s.dp(52f)
+        val pillWidthPx = widthForStage(IslandStage.Compact, s)
+        val glowInset = if (s.lightGlow) (GLOW_PAD_DP * s.density).toInt() else 0
+        val pillRightPx = (layoutParams?.x ?: xForWidth(pillWidthPx, s)) + pillWidthPx - glowInset
+        p.width = widthPx
+        p.x = (pillRightPx - widthPx).coerceIn(0, max(0, s.screenWidthPx - widthPx))
+        p.y = yForSpec(s, compactHeightPx(s)) + compactHeightPx(s) + s.dp(8f)
+        runCatching { windowManager.updateViewLayout(v, p) }
+    }
+
+    private fun onSideRepTap(rep: NotificationRep) {
+        val item = controller.items.value[rep.itemKey]
+        if (item?.expanded != null) {
+            controller.expand(rep.itemKey)
+        } else {
+            // Tracked but unpublished (capsule mode): open the all-list
+            // with this notification pre-expanded.
+            allListFocus.value = rep.primarySbnKey
+            controller.expand(ALL_NOTIFICATIONS_ITEM_KEY)
+        }
+    }
+
+    private fun onSideOverflowTap() {
+        allListFocus.value = null
+        controller.expand(ALL_NOTIFICATIONS_ITEM_KEY)
+    }
 
     /** Compact taps hit the tapped cell's item directly (tap 🗓 to open
      *  Today's list, tap ☀️ for weather, …); taps on the camera gap,
@@ -882,6 +1041,23 @@ class IslandWindowHost(
         )
         if (selected.isEmpty()) return
         val layout = compactLayout(selected, s.camWidthDp, fontScale, s.compactWidthDp, settings.spreadCompactIcons)
+        val overflowCount = notificationOverflowCount(
+            notificationReps.value, selected.map { it.key }.toSet()
+        )
+        val overflowCell = overflowCellFor(overflowCount)
+        val overflowPlc = if (overflowCell != null) {
+            overflowPlacement(overflowCell, layout, settings.spreadCompactIcons, fontScale)
+        } else OverflowPlacement.NONE
+        // Local dummy item purely so the overflow cell can ride along in
+        // the pair lists; a hit on it is recognised by reference below.
+        val overflowItem = IslandItem(
+            key = ALL_NOTIFICATIONS_ITEM_KEY,
+            compact = listOfNotNull(overflowCell)
+        )
+        val overflowPair: Pair<IslandItem, CompactCell>? =
+            if (overflowCell != null && overflowPlc != OverflowPlacement.NONE) {
+                overflowItem to overflowCell
+            } else null
         val xDp = xPx / s.density
         val pinnedItems = selected.filter { it.pinned }
         val dynItems = selected.filter { !it.pinned }
@@ -919,13 +1095,25 @@ class IslandWindowHost(
                         cursor += w + gap
                     }
                 }
-                consider(leftPairs + pinnedPairs, 10f)
-                consider(rightPairs, gapRight)
+                consider(
+                    leftPairs + pinnedPairs +
+                        listOfNotNull(if (overflowPlc == OverflowPlacement.LEFT) overflowPair else null),
+                    10f
+                )
+                consider(
+                    rightPairs +
+                        listOfNotNull(if (overflowPlc == OverflowPlacement.RIGHT) overflowPair else null),
+                    gapRight
+                )
                 hit
             }
         } else {
-            val renderPairs = leftPairs + pinnedPairs + rightPairs
-            val gapAfter = leftPairs.size + pinnedPairs.size
+            val renderPairs = leftPairs + pinnedPairs +
+                listOfNotNull(if (overflowPlc == OverflowPlacement.LEFT) overflowPair else null) +
+                rightPairs +
+                listOfNotNull(if (overflowPlc == OverflowPlacement.RIGHT) overflowPair else null)
+            val gapAfter = leftPairs.size + pinnedPairs.size +
+                if (overflowPlc == OverflowPlacement.LEFT && overflowPair != null) 1 else 0
             // Nearest estimated cell centre wins (robust to estimate drift);
             // taps inside the camera gap fall back to the top item.
             var cursor = 10f + layout.outerSpacerDp + layout.leadSpacerDp
@@ -949,6 +1137,11 @@ class IslandWindowHost(
                 cursor += w
             }
             if (xDp >= gapLeft && xDp < gapRight) null else hit
+        }
+        if (target === overflowItem) {
+            allListFocus.value = null
+            controller.expand(ALL_NOTIFICATIONS_ITEM_KEY)
+            return
         }
         if (target == null) {
             controller.expandTopForHoleTap()

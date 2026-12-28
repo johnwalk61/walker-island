@@ -101,6 +101,7 @@ private val SEARCH_SYNONYM_GROUPS = listOf(
     setOf("weather", "temperature", "temp", "forecast", "climate"),
     setOf("battery", "charge", "charging", "level"),
     setOf("notification", "notifications", "alert", "alerts", "notice"),
+    setOf("stack", "stacked", "overflow", "pile"),
     setOf("hide", "hidden", "suppress", "mute", "muted", "block", "invisible"),
     setOf("flip", "rotate", "rotation", "alternating", "alternate", "cycle", "switch", "changing"),
     setOf("media", "music", "song", "player", "playback"),
@@ -176,6 +177,7 @@ private fun SettingsRowEntries(): List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry("🔑 Auto-copy codes from texts & email", SetupSection.Notifications, "otp auto copy clipboard codes sms email"),
     SettingsSearchEntry("💬 Inline reply in expanded notifications", SetupSection.Notifications, "reply inline send message"),
     SettingsSearchEntry("👥 Group notifications by app", SetupSection.Notifications, "group notifications app siblings"),
+    SettingsSearchEntry("📚 Side stack of hidden notifications", SetupSection.Notifications, "side stack overflow hidden stacked icons all notifications list pile"),
     SettingsSearchEntry("Auto-clear notifications after", SetupSection.Notifications, "auto clear expire minutes timeout"),
     SettingsSearchEntry("Muted apps", SetupSection.Notifications, "mute block apps packages"),
     SettingsSearchEntry("Capsule duration", SetupSection.Notifications, "capsule seconds duration"),
@@ -260,6 +262,7 @@ private fun IslandSetupScreen() {
     var showReply by remember { mutableStateOf(settings.showReply) }
     var lightGlow by remember { mutableStateOf(settings.lightGlow) }
     var groupNotifs by remember { mutableStateOf(settings.groupNotifications) }
+    var sideStack by remember { mutableStateOf(settings.sideNotificationStack) }
     var idleRotation by remember { mutableStateOf(settings.idleRotation) }
     var idleKinds by remember { mutableStateOf(settings.idleKinds) }
     var idleCycle by remember { mutableStateOf(settings.idleCycleSeconds) }
@@ -977,6 +980,9 @@ private fun IslandSetupScreen() {
             }
             ToggleRow("👥 Group notifications by app", groupNotifs) {
                 groupNotifs = it; settings.groupNotifications = it; IslandServices.coordinator?.refreshAll()
+            }
+            ToggleRow("📚 Side stack of hidden notifications", sideStack) {
+                sideStack = it; settings.sideNotificationStack = it; IslandServices.coordinator?.refreshSpec()
             }
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 4.dp),

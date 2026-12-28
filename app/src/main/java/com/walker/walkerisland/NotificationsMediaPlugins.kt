@@ -29,16 +29,22 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -245,7 +251,10 @@ internal object TodayEvents {
  *  actions are skipped — RemoteInput needs a text field). */
 class NotificationsPlugin(
     private val settings: IslandSettings,
-    private val listenerProvider: () -> IslandNotificationListener?
+    private val listenerProvider: () -> IslandNotificationListener?,
+    private val onRepsChanged: (List<NotificationRep>) -> Unit = {},
+    private val allListFocus: StateFlow<String?>,
+    private val clearAllListFocus: () -> Unit
 ) : IslandPlugin {
     override val id = "notifications"
     private var ctx: PluginContext? = null
@@ -286,6 +295,7 @@ class NotificationsPlugin(
 
     override fun onStop() {
         ctx = null
+        onRepsChanged(emptyList())
         knownKeys.clear()
     }
 
@@ -297,6 +307,7 @@ class NotificationsPlugin(
             for (pkg in groupEntries.keys.toList()) c.clear(groupKey(pkg))
             groupEntries.clear()
             knownKeys.clear()
+            syncNotifications(c)
             return
         }
         val active = runCatching { listener.activeNotifications?.toList() }.getOrNull().orEmpty()
@@ -310,6 +321,7 @@ class NotificationsPlugin(
         knownKeys.clear()
         knownKeys += activeKeys
         active.forEach { publishOne(it, fromPosted = false) }
+        syncNotifications(c)
     }
 
     fun onPosted(sbn: StatusBarNotification, rankingImportance: Int? = null) {
@@ -417,12 +429,27 @@ class NotificationsPlugin(
         val entries = groupEntries[pkg]?.values?.sortedBy { it.timeMs }.orEmpty()
         if (entries.isEmpty()) {
             c.clear(groupKey(pkg))
+            syncNotifications(c)
             return
         }
         val primary = entries.last()
+        if (settings.notificationCapsule) {
+            // Capsule mode: regular notifications never become permanent
+            // compact items (they pop in the capsule instead), but they
+            // stay tracked for the all-notifications list / overflow /
+            // side stack. Calls still publish as singles.
+            c.clear(groupKey(pkg))
+            entries.forEach { c.clear("notif/${it.sbnKey}") }
+            entries.filter { it.isCall }.forEach {
+                publishSingle(c, it, peek = it.sbnKey == justPostedKey)
+            }
+            syncNotifications(c)
+            return
+        }
         if (!settings.groupNotifications || entries.size == 1) {
             c.clear(groupKey(pkg))
             entries.forEach { publishSingle(c, it, peek = it.sbnKey == justPostedKey) }
+            syncNotifications(c)
             return
         }
         entries.forEach { c.clear("notif/${it.sbnKey}") }
@@ -483,6 +510,7 @@ class NotificationsPlugin(
                 sourcePackage = pkg
             )
         )
+        syncNotifications(c)
     }
 
     private fun isCallMini(sbn: StatusBarNotification): Boolean =
@@ -570,31 +598,6 @@ class NotificationsPlugin(
                 }
             }
         }
-        // Capsule mode: fresh non-call notifications appear in the lower
-        // capsule for a few seconds and disappear — no permanent compact
-        // item, and pre-existing shade notifications don't capsule on
-        // refresh (only real-time posts do).
-        if (settings.notificationCapsule && !isCall) {
-            removeEntry(c, sbn.packageName, sbn.key)
-            if (fromPosted && imp >= android.app.NotificationManager.IMPORTANCE_DEFAULT) {
-                IslandServices.coordinator?.showNotificationCapsule(
-                    CapsuleNotification(
-                        key = sbn.key,
-                        iconBitmap = iconBitmap,
-                        iconText = if (iconBitmap == null) "🔔" else null,
-                        title = title,
-                        text = text,
-                        todayEvents = TodayEvents.upcomingTodayLines(c.context),
-                        otpCode = otpCode,
-                        onTap = {
-                            if (otpCode != null) copyOtp()
-                            else runCatching { n.contentIntent?.send() }
-                        }
-                    )
-                )
-            }
-            return
-        }
         val entry = GroupEntry(
             sbnKey = sbn.key,
             packageName = sbn.packageName,
@@ -615,7 +618,217 @@ class NotificationsPlugin(
         val byKey = groupEntries.getOrPut(sbn.packageName) { mutableMapOf() }
         byKey[sbn.key] = entry
         while (byKey.size > 8) byKey.remove(byKey.keys.first())
+        if (settings.notificationCapsule && !isCall) {
+            // Tracked for the all-list/overflow/side stack, but no
+            // permanent compact item: fresh posts pop in the capsule
+            // instead (pre-existing ones don't capsule on refresh).
+            publishGroup(c, sbn.packageName)
+            if (fromPosted && imp >= android.app.NotificationManager.IMPORTANCE_DEFAULT) {
+                IslandServices.coordinator?.showNotificationCapsule(
+                    CapsuleNotification(
+                        key = sbn.key,
+                        iconBitmap = iconBitmap,
+                        iconText = if (iconBitmap == null) "🔔" else null,
+                        title = title,
+                        text = text,
+                        todayEvents = TodayEvents.upcomingTodayLines(c.context),
+                        otpCode = otpCode,
+                        onTap = {
+                            if (otpCode != null) copyOtp()
+                            else runCatching { n.contentIntent?.send() }
+                        }
+                    )
+                )
+            }
+            return
+        }
         publishGroup(c, sbn.packageName, justPostedKey = if (fromPosted) sbn.key else null)
+    }
+
+    /** Rebuilds the overflow/side-stack representations and the
+     *  synthetic all-notifications item from the tracked entries.
+     *  Called at every publishGroup exit (and on refresh clears) so
+     *  the representations always match what is actually tracked.
+     *  In capsule mode regular notifications are tracked here without
+     *  ever becoming compact items. */
+    private fun syncNotifications(c: PluginContext) {
+        val reps = mutableListOf<NotificationRep>()
+        fun fullKey(local: String) = "$id/$local"
+        // Persistent/ongoing notifications never appear in the overflow
+        // count, side stack or all-notifications list (calls exempt, as
+        // elsewhere) -- they can't be dismissed, so listing them is noise.
+        // (The pill's own compact items still follow the Hide-persistent
+        // setting; with it on, such entries aren't tracked at all.)
+        val visibleByPkg = groupEntries.mapValues { (_, byKey) ->
+            byKey.values.filter { !it.isOngoing || it.isCall }
+        }
+        for ((pkg, visible) in visibleByPkg) {
+            if (visible.isEmpty()) continue
+            val sorted = visible.sortedBy { it.timeMs }
+            val primary = sorted.last()
+            if (settings.notificationCapsule ||
+                !settings.groupNotifications || sorted.size == 1
+            ) {
+                // No published group item in these modes: each entry is
+                // its own representation (a published single, or tracked
+                // only in capsule mode).
+                sorted.forEach { entry ->
+                    reps += NotificationRep(
+                        itemKey = fullKey("notif/${entry.sbnKey}"),
+                        primarySbnKey = entry.sbnKey,
+                        count = 1,
+                        iconBitmap = entry.iconBitmap,
+                        timeMs = entry.timeMs
+                    )
+                }
+            } else {
+                reps += NotificationRep(
+                    itemKey = fullKey(groupKey(pkg)),
+                    primarySbnKey = primary.sbnKey,
+                    count = sorted.size,
+                    iconBitmap = primary.iconBitmap,
+                    timeMs = primary.timeMs
+                )
+            }
+        }
+        onRepsChanged(reps)
+        val all = visibleByPkg.values.flatten()
+        if (all.isEmpty()) {
+            c.clear("notif/all")
+            return
+        }
+        val newestFirst = all.sortedByDescending { it.timeMs }
+        c.publish(
+            IslandItem(
+                key = "notif/all",
+                // Below every real priority: the all-list must never be
+                // picked as the top/focused item while real items exist.
+                // Its compact list is empty, so it never takes a pill slot.
+                priority = 90,
+                compact = emptyList(),
+                line = LineContent(
+                    iconText = "🔔",
+                    start = "All notifications",
+                    end = "${all.size} active"
+                ),
+                expanded = ExpandedContent {
+                    AllNotificationsExpanded(newestFirst)
+                },
+                dismissible = false
+            )
+        )
+    }
+
+    /** Expanded "all notifications" list: every tracked (not dismissed,
+     *  not muted) notification, newest first; tapping a row expands it
+     *  inline with the full notification card. */
+    @Composable
+    private fun AllNotificationsExpanded(entries: List<GroupEntry>) {
+        var expandedKey by remember { mutableStateOf<String?>(null) }
+        val focus by allListFocus.collectAsState()
+        val listState = rememberLazyListState()
+        LaunchedEffect(focus) {
+            if (focus != null) {
+                expandedKey = focus
+                clearAllListFocus()
+            }
+        }
+        LaunchedEffect(expandedKey) {
+            val idx = entries.indexOfFirst { it.sbnKey == expandedKey }
+            if (idx >= 0) listState.scrollToItem(idx)
+        }
+        Column {
+            Text(
+                "All notifications · ${entries.size} active",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF9E9E9E)
+            )
+            Spacer(Modifier.height(6.dp))
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp)
+            ) {
+                items(entries, key = { it.sbnKey }) { entry ->
+                    val expanded = entry.sbnKey == expandedKey
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    expandedKey = if (expanded) null else entry.sbnKey
+                                }
+                                .padding(vertical = 6.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (entry.iconBitmap != null) {
+                                Image(
+                                    entry.iconBitmap.asImageBitmap(),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            } else {
+                                Text(
+                                    "🔔",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Color.White
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    entry.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    entry.appLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFF888888),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                if (expanded) "▾" else "▸",
+                                color = Color(0xFF888888)
+                            )
+                        }
+                        if (!expanded && entry.text.isNotBlank()) {
+                            Text(
+                                entry.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color(0xFFD6D6D6),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 38.dp, bottom = 6.dp)
+                            )
+                        }
+                        if (expanded) {
+                            NotificationExpanded(
+                                appLabel = entry.appLabel,
+                                title = entry.title,
+                                text = entry.text,
+                                timeMs = entry.timeMs,
+                                picture = entry.pictureBitmap,
+                                otpCode = entry.otpCode,
+                                onCopyCode = {
+                                    ctx?.let { copyCodeText(it.context, entry.otpCode) }
+                                },
+                                actions = entry.actions.map { it.title?.toString() to it },
+                                replyAction = if (settings.showReply) entry.replyAction else null,
+                                onOpen = { runCatching { entry.contentIntent?.send() } },
+                                onDismiss = {
+                                    ctx?.let { cancelEntry(it, entry.packageName, entry.sbnKey) }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -68,6 +68,34 @@ data class CapsuleNotification(
     val onTap: () -> Unit = {}
 )
 
+/** One active notification (or per-app group of them) as a single
+ *  overflow/side-stack representation: [itemKey] is the full controller
+ *  key when the notification is published as a compact item (in capsule
+ *  mode regular notifications are tracked but not published, so the key
+ *  names the unpublished single-item slot). [count] is how many
+ *  individual notifications it stands for. */
+data class NotificationRep(
+    val itemKey: String,
+    val primarySbnKey: String,
+    val count: Int,
+    val iconBitmap: Bitmap? = null,
+    val timeMs: Long = 0L
+)
+
+/** Full controller key of the synthetic all-notifications item (its
+ *  expanded content lists every tracked notification). */
+const val ALL_NOTIFICATIONS_ITEM_KEY = "notifications/notif/all"
+
+/** Compact-cell key of the synthetic "+N" overflow cell. */
+const val NOTIFICATION_OVERFLOW_CELL_KEY = "notif/all.cell"
+
+/** UI state for the side stack of hidden-notification icons. */
+data class SideStackUi(
+    val reps: List<NotificationRep>,
+    /** Total individual notifications not shown in the compact pill. */
+    val overflowCount: Int
+)
+
 /** UI state for the download second pill below the main island. */
 data class ProgressPillUi(
     val title: String,
@@ -473,6 +501,11 @@ class IslandSettings(context: Context) {
     var groupNotifications: Boolean
         get() = prefs.getBoolean("group_notifications", true)
         set(v) = prefs.edit().putBoolean("group_notifications", v).apply()
+    /** Show notifications that don't fit the compact pill as a tappable
+     *  icon stack hanging below the pill's right end. */
+    var sideNotificationStack: Boolean
+        get() = prefs.getBoolean("side_notification_stack", false)
+        set(v) = prefs.edit().putBoolean("side_notification_stack", v).apply()
     var mutedPackages: Set<String>
         get() = prefs.getStringSet("muted_packages", emptySet())?.toSet() ?: emptySet()
         set(v) = prefs.edit().putStringSet("muted_packages", v).apply()

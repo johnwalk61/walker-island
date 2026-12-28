@@ -47,6 +47,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.StateFlow
 
+/** Floor for transient popup surfaces (expanded island, capsule,
+ *  progress pill, side stack): popups stay readable over any wallpaper
+ *  even when the always-on compact pill is set translucent. */
+private const val POPUP_MIN_OPACITY_PCT = 92
+
 /** The island surface: one black rounded surface whose stage (Compact /
  *  Line / Expanded) is decided by the controller. The overlay window is
  *  sized by the host per stage; here we animate corners/content inside it. */
@@ -58,6 +63,7 @@ fun IslandRoot(
     opacityPct: StateFlow<Int>,
     compactOrder: StateFlow<List<String>?>,
     spreadCompactIcons: StateFlow<Boolean>,
+    notificationReps: StateFlow<List<NotificationRep>>,
     onOpenItem: (IslandItem) -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -102,7 +108,15 @@ fun IslandRoot(
                 spotColor = Color.White.copy(alpha = 0.65f)
             )
             .background(
-                Color.Black.copy(alpha = (opacity.coerceIn(0, 100) / 100f)),
+                Color.Black.copy(
+                    alpha = (
+                        if (stage == IslandStage.Expanded || stage == IslandStage.Line) {
+                            maxOf(opacity.coerceIn(0, 100), POPUP_MIN_OPACITY_PCT)
+                        } else {
+                            opacity.coerceIn(0, 100)
+                        }
+                    ) / 100f
+                ),
                 RoundedCornerShape(corner)
             )
             .pointerInput(stage, focusedKey, items) {
@@ -192,7 +206,7 @@ fun IslandRoot(
                 Spacer(Modifier.height(compactHeight))
             }
             IslandStage.Compact -> {
-                CompactRow(items.values, islandSpec, compactHeight, order, spreadIcons)
+                CompactRow(items.values, islandSpec, compactHeight, order, spreadIcons, notificationReps)
             }
             IslandStage.Line -> {
                 focused?.let { item ->
@@ -236,7 +250,7 @@ fun IslandRoot(
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFF777777)
                         )
-                        if (item != null) {
+                        if (item != null && focusedKey != ALL_NOTIFICATIONS_ITEM_KEY) {
                             androidx.compose.material3.TextButton(
                                 onClick = { controller.snoozeFocused() },
                                 modifier = Modifier.padding(start = 8.dp)
@@ -257,7 +271,8 @@ private fun CompactRow(
     spec: IslandSpec,
     height: androidx.compose.ui.unit.Dp,
     order: List<String>?,
-    spreadIcons: Boolean
+    spreadIcons: Boolean,
+    notificationReps: StateFlow<List<NotificationRep>>
 ) {
     val camWidthDp = spec.camWidthDp
     val fontScale = LocalContext.current.resources.configuration.fontScale
@@ -266,6 +281,14 @@ private fun CompactRow(
     )
     val pinnedCells = selected.filter { it.pinned }.flatMap { it.compact }
     val layout = compactLayout(selected, camWidthDp, fontScale, spec.compactWidthDp, spreadIcons)
+    val reps by notificationReps.collectAsState()
+    val overflowCount = notificationOverflowCount(reps, selected.map { it.key }.toSet())
+    val overflowCell = overflowCellFor(overflowCount)
+    val placement = if (overflowCell != null) {
+        overflowPlacement(overflowCell, layout, spreadIcons, fontScale)
+    } else OverflowPlacement.NONE
+    val overflowLeft = if (placement == OverflowPlacement.LEFT) listOfNotNull(overflowCell) else emptyList()
+    val overflowRight = if (placement == OverflowPlacement.RIGHT) listOfNotNull(overflowCell) else emptyList()
     Row(
         Modifier.fillMaxWidth().height(height).padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -278,14 +301,14 @@ private fun CompactRow(
                 Modifier.weight(1f).height(height),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                SpreadCells(layout.leftDyn + pinnedCells)
+                SpreadCells(layout.leftDyn + pinnedCells + overflowLeft)
             }
             Spacer(Modifier.width(camWidthDp.dp))
             Row(
                 Modifier.weight(1f).height(height),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                SpreadCells(layout.rightDyn)
+                SpreadCells(layout.rightDyn + overflowRight)
             }
         } else {
             // Legacy symmetric layout: dynamic cells split across both sides
@@ -295,8 +318,10 @@ private fun CompactRow(
             if (layout.leadSpacerDp > 0f) Spacer(Modifier.width(layout.leadSpacerDp.dp))
             layout.leftDyn.forEach { CompactCellView(it) }
             pinnedCells.forEach { CompactCellView(it) }
+            overflowLeft.forEach { CompactCellView(it) }
             Spacer(Modifier.width(camWidthDp.dp))
             layout.rightDyn.forEach { CompactCellView(it) }
+            overflowRight.forEach { CompactCellView(it) }
             if (layout.trailSpacerDp > 0f) Spacer(Modifier.width(layout.trailSpacerDp.dp))
             Spacer(Modifier.weight(1f))
         }
@@ -395,6 +420,80 @@ private fun CompactCellRow(cell: CompactCell) {
     }
 }
 
+/** Side stack of hidden-notification icons, hanging below the pill's
+ *  right end in its own window. Each icon taps through to that
+ *  notification (or its group); a trailing "+N" opens the
+ *  all-notifications list. */
+@Composable
+fun SideStackContent(
+    state: StateFlow<SideStackUi?>,
+    opacityPct: StateFlow<Int>,
+    onRepTap: (NotificationRep) -> Unit,
+    onOverflowTap: () -> Unit
+) {
+    val ui by state.collectAsState()
+    val opacity by opacityPct.collectAsState()
+    val u = ui ?: return
+    if (u.reps.isEmpty()) return
+    val shownCount = u.reps.sumOf { it.count }
+    Column(
+        Modifier
+            .background(
+                Color.Black.copy(
+                    alpha = maxOf(opacity.coerceIn(0, 100), POPUP_MIN_OPACITY_PCT) / 100f
+                ),
+                RoundedCornerShape(22.dp)
+            )
+            .padding(4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        u.reps.forEach { rep ->
+            Box(
+                Modifier.size(44.dp).clickable { onRepTap(rep) },
+                contentAlignment = Alignment.Center
+            ) {
+                if (rep.iconBitmap != null) {
+                    Image(
+                        rep.iconBitmap.asImageBitmap(),
+                        contentDescription = null,
+                        modifier = Modifier.size(26.dp)
+                    )
+                } else {
+                    Text("🔔", fontSize = 20.sp(), color = Color.White)
+                }
+                if (rep.count > 1) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .background(Color.White, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            "${rep.count}",
+                            fontSize = 10.sp(),
+                            color = Color.Black,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+        if (u.overflowCount > shownCount) {
+            Box(
+                Modifier.size(44.dp).clickable { onOverflowTap() },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "+${u.overflowCount - shownCount}",
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
 /** Download second pill: title + percentage over a progress bar,
  *  shown below the main pill only while a download is active. */
 @Composable
@@ -410,7 +509,9 @@ fun ProgressPillContent(
         Modifier
             .fillMaxWidth()
             .background(
-                Color.Black.copy(alpha = (opacity.coerceIn(0, 100) / 100f)),
+                Color.Black.copy(
+                    alpha = maxOf(opacity.coerceIn(0, 100), POPUP_MIN_OPACITY_PCT) / 100f
+                ),
                 RoundedCornerShape(24.dp)
             )
             .clickable { onTap() }
@@ -464,7 +565,9 @@ fun NotificationCapsuleContent(
         Modifier
             .fillMaxWidth()
             .background(
-                Color.Black.copy(alpha = (opacity.coerceIn(0, 100) / 100f)),
+                Color.Black.copy(
+                    alpha = maxOf(opacity.coerceIn(0, 100), POPUP_MIN_OPACITY_PCT) / 100f
+                ),
                 RoundedCornerShape(24.dp)
             )
             .clickable { onTap() }

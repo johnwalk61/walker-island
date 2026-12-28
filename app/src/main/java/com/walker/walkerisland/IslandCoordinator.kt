@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 /** Wires plugins -> controller -> overlay host, and suppression rules
@@ -45,7 +46,16 @@ class IslandCoordinator(context: Context) {
     private var shadeResetJob: kotlinx.coroutines.Job? = null
     @Volatile private var started = false
 
-    private val notificationsPlugin = NotificationsPlugin(settings) { notificationListener }
+    val notificationReps = MutableStateFlow<List<NotificationRep>>(emptyList())
+    val allListFocus = MutableStateFlow<String?>(null)
+
+    private val notificationsPlugin = NotificationsPlugin(
+        settings,
+        { notificationListener },
+        onRepsChanged = { notificationReps.value = it },
+        allListFocus = allListFocus,
+        clearAllListFocus = { allListFocus.value = null }
+    )
     private val mediaPlugin = MediaPlugin(settings) { notificationListener }
     private val timerPlugin = TimerPlugin(settings) { notificationListener }
     private val progressPlugin = ProgressPlugin(settings) { notificationListener }
@@ -91,7 +101,8 @@ class IslandCoordinator(context: Context) {
             }
         }
         if (settings.suppressSystemHeadsUp) applyHeadsUpSuppression()
-        host = IslandWindowHost(hostContext, controller, settings).also { it.start() }
+        host = IslandWindowHost(hostContext, controller, settings, notificationReps, allListFocus)
+            .also { it.start() }
         for (plugin in plugins) {
             val pctx = PluginContext(appContext, scope) { key, item ->
                 controller.upsert("${plugin.id}/$key", item)
