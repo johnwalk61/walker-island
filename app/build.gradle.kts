@@ -19,8 +19,8 @@ android {
         applicationId = "com.walker.walkerisland"
         minSdk = 31
         targetSdk = 37
-        versionCode = 42
-        versionName = "1.41"
+        versionCode = 43
+        versionName = "1.42"
     }
 
     signingConfigs {

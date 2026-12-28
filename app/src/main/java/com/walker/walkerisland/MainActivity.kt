@@ -94,6 +94,48 @@ private object SettingsSearchHighlight {
 
 private data class SettingsSearchEntry(val title: String, val section: SetupSection, val keywords: String = "")
 
+/** Words that mean the same thing in a search query: a term matches if it or any of its synonyms is in the haystack. */
+private val SEARCH_SYNONYM_GROUPS = listOf(
+    setOf("clock", "time", "hour"),
+    setOf("torch", "flashlight", "light"),
+    setOf("weather", "temperature", "temp", "forecast", "climate"),
+    setOf("battery", "charge", "charging", "level"),
+    setOf("notification", "notifications", "alert", "alerts", "notice"),
+    setOf("hide", "hidden", "suppress", "mute", "muted", "block", "invisible"),
+    setOf("flip", "rotate", "rotation", "alternating", "alternate", "cycle", "switch", "changing"),
+    setOf("media", "music", "song", "player", "playback"),
+    setOf("calendar", "event", "events", "meeting", "diary"),
+    setOf("house", "home", "checklist"),
+    setOf("alarm", "wake", "reminder"),
+    setOf("group", "grouping", "grouped", "merge", "combined"),
+    setOf("copy", "clipboard", "otp", "code", "codes"),
+    setOf("reply", "respond", "answer", "send", "message"),
+    setOf("download", "transfer", "progress", "file"),
+    setOf("navigation", "nav", "directions", "route", "maps"),
+    setOf("wifi", "wi-fi", "wireless", "hotspot", "tethering", "bluetooth", "connectivity", "network"),
+    setOf("silent", "dnd", "disturb", "quiet", "vibrate", "sound", "volume"),
+    setOf("permission", "permissions", "grant", "access", "allow"),
+    setOf("accessibility", "a11y", "binding"),
+    setOf("overlay", "floating", "draw", "display"),
+    setOf("width", "wide", "narrow"),
+    setOf("height", "tall", "short"),
+    setOf("opacity", "translucent", "transparent", "fade"),
+    setOf("backup", "restore", "export", "import", "save", "saved"),
+    setOf("update", "upgrade", "version", "github"),
+    setOf("restart", "relaunch", "reboot", "reload"),
+    setOf("repair", "fix", "rebind", "reenable", "stale"),
+    setOf("timer", "stopwatch", "countdown", "chronometer"),
+    setOf("date", "day", "today", "weekday"),
+    setOf("clear", "expire", "timeout", "disappear", "remove"),
+    setOf("auto", "automatic", "automatically")
+)
+
+private fun searchTermMatches(term: String, haystack: String): Boolean {
+    if (term in haystack) return true
+    val group = SEARCH_SYNONYM_GROUPS.firstOrNull { term in it } ?: return false
+    return group.any { it in haystack }
+}
+
 private val SETTINGS_INDEX = listOf(
     SettingsSearchEntry("Display over other apps", SetupSection.Permissions, "overlay draw"),
     SettingsSearchEntry("Accessibility service", SetupSection.Permissions, "a11y service binding"),
@@ -431,9 +473,10 @@ private fun IslandSetupScreen() {
                     }
                 )
                 if (searchQuery.isNotBlank()) {
-                    val query = searchQuery.trim().lowercase()
-                    val results = SETTINGS_INDEX.filter {
-                        query in it.title.lowercase() || query in it.keywords.lowercase()
+                    val terms = searchQuery.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                    val results = SETTINGS_INDEX.filter { entry ->
+                        val haystack = (entry.title + " " + entry.keywords).lowercase()
+                        terms.all { searchTermMatches(it, haystack) }
                     }
                     if (results.isEmpty()) {
                         Text(
